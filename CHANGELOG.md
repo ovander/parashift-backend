@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
   `shift_assignments(tenant_id, shift_date)`, `audit_logs(tenant_id, created_at)` and a partial
   `employee_qualifications(tenant_id, expiry_date)` — via migration 000037 (#23).
 
+### Changed
+
+- API-2: unbounded query windows are now clamped server-side (`weeks` ≤ 104, `days` ≤ 365);
+  `per_page` is already capped at 100 by `pagination.Parse`. Documented the one list/query
+  convention (pagination, windows, filters) in the README (#27).
+
 ### Fixed
 
 - "Resend invite" for an employee already in Socrate no longer fails with a 500: it returns a

@@ -253,6 +253,19 @@ The router, `internal/router/router.go`, is authoritative, including the permiss
 requires (`schedule:manage`, `employees:manage`, `store:manage`, `leave:manage`, `swap:manage`,
 `platform:admin`, …).
 
+### Query conventions
+
+One convention across all list and query endpoints (API-2):
+
+- **Pagination**: `?page=` (1-based) and `?per_page=` via `pagination.Parse`; `per_page` defaults
+  to 20 and is clamped to a maximum of 100. Responses wrap the data in `{data, page, perPage,
+  totalItems, …}` (`pagination.NewPagedResponse`).
+- **Windows**: bounded integer query params are clamped server-side — `weeks` (model metrics)
+  to 104, `days` (expiring qualifications) to 365 — so a request can never ask for an unbounded
+  scan.
+- **Filters**: passed as explicit query params (e.g. `?status=`, `?scheme=`, `?zone=`); unknown
+  params are ignored. The tenant is always taken from the session, never from a query param.
+
 ---
 
 ## Rule engine

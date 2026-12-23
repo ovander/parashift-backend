@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -186,13 +185,7 @@ func (h *QualificationHandler) ListExpiring(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	daysStr := r.URL.Query().Get("days")
-	days := 30 // default
-	if daysStr != "" {
-		if d, err := strconv.Atoi(daysStr); err == nil {
-			days = d
-		}
-	}
+	days := parseClampedInt(r, "days", 30, 365) // cap expiry lookahead at 1 year (API-2)
 
 	expiring, err := h.svc.ListExpiringQualifications(ctx, tenantID, days)
 	if err != nil {
