@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-23
+
+Security release. **Upgrading from v4.0.0:** no migration, no env change; deploy as usual.
+
 ### Security
 
 - Go 1.27.5, `golang.org/x/net` v0.64.0 and OpenTelemetry v1.47.0: fixes ten vulnerabilities
