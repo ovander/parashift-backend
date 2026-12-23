@@ -33,6 +33,7 @@ func claimFixture(emp *model.Employee) (*service.EmployeeService, *bool, **model
 func issuedEmp(email string, issued time.Time) *model.Employee {
 	tok := "tok-" + uuid.NewString()
 	e := testutil.NewEmployee(uuid.New())
+	e.AuthID = "" // a pending invite: not yet bound to a Socrate account
 	e.Email = email
 	e.ClaimToken = &tok
 	e.ClaimTokenIssuedAt = &issued
@@ -106,4 +107,29 @@ func TestClaim_LegacyRow_FallsBackToCreatedAt(t *testing.T) {
 	_, err := svc.ClaimByToken(context.Background(), tok, "sub", "x@example.com")
 	require.Error(t, err, "legacy row older than TTL must be rejected")
 	assert.False(t, *called)
+}
+
+// K5: a resent invite can target a record already bound to a Socrate account.
+// A caller without a verified e-mail must not move it with the link alone.
+func TestClaim_BoundRecord_RequiresVerifiedEmail(t *testing.T) {
+	emp := issuedEmp("marie@example.com", time.Now().Add(-1*time.Hour))
+	emp.AuthID = "41"
+	svc, called, _ := claimFixture(emp)
+
+	_, err := svc.ClaimByToken(context.Background(), *emp.ClaimToken, "99", "")
+	require.Error(t, err)
+	assert.False(t, *called, "nothing persisted")
+}
+
+// K5: with a verified, matching e-mail the bound record moves to the caller.
+func TestClaim_BoundRecord_RebindsOnMatchingEmail(t *testing.T) {
+	emp := issuedEmp("marie@example.com", time.Now().Add(-1*time.Hour))
+	emp.AuthID = "41"
+	svc, called, updated := claimFixture(emp)
+
+	_, err := svc.ClaimByToken(context.Background(), *emp.ClaimToken, "42", "Marie@Example.com")
+	require.NoError(t, err)
+	require.True(t, *called)
+	assert.Equal(t, "42", (*updated).AuthID)
+	assert.Nil(t, (*updated).ClaimToken)
 }

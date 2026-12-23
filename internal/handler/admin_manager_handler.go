@@ -154,7 +154,8 @@ func (h *AdminManagerHandler) Delete(w http.ResponseWriter, r *http.Request) {
 //   - Managers not yet in Socrate: creates the Socrate account and sends the invite
 //     email (InviteUserAsService path). Returns {email_sent: true} on success or
 //     {email_sent: false, claim_token: "..."} when Socrate is unavailable.
-//   - Managers already in Socrate: sends a magic-link email. Returns {email_sent: true}.
+//   - Managers already in Socrate: issues a fresh claim link.
+//     Returns {email_sent: false, claim_token: "..."}.
 //
 // POST /api/v1/admin/managers/{managerId}/resend-invite
 func (h *AdminManagerHandler) ResendInvite(w http.ResponseWriter, r *http.Request) {
