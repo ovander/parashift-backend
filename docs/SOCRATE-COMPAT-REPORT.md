@@ -148,14 +148,16 @@ Ranked most severe first. *Fix* names the PR in the plan (§6) that closes the r
 | S3 | Fixed in PR 9: `/auth/callback`, `/auth/refresh` and `/auth/logout` removed; `/api/v1` takes a BFF session only (a bearer alone is refused) and production does not start without the BFF; `router_no_token_test.go` pins every route outside `/api/v1` |
 | S9 | Fixed in PR 7 for BFF sessions: the session keeps the e-mail only when Socrate has verified it, and the session middleware hands it to the invite claim |
 | S2 | Fixed in production with web app v3.0.0 (ovander/parashift-frontend#8): no token in browser storage, CSP `connect-src 'self'`, `noBrowserTokens` test |
-| S10 | open (runbook, after PR 9) |
+| S10 | Done 2026-12-23: every call is same-origin; the `api.parashift.vandermoten.eu` host (the only cross-origin caller's) is removed from Caddy, and `ALLOWED_ORIGINS` is the site alone |
 | K1, K6 | Fixed in PR 2: backendkit v1.15.1; every Socrate call through `socrate.Client`; the admin probe and the JWT decoding are gone; the JWKS GET is the one documented start-up check |
 | K2–K4 | Fixed in PR 4: `SOCRATE_APP_ID` (positive integer) and `SOCRATE_ADMIN_URL` required in production, never derived; URLs absolute, no trailing slash, https for the base and JWKS URLs; `SOCRATE_ISSUER` defaults to `SOCRATE_BASE_URL` and must equal it in production |
 | K5 | Decided 2026-10-01: magic links dropped; "resend invite" will send a claim link (PR 7) |
 | K7 | Fixed: `BFF_REDIRECT_URL` (required in production, PR 7); `SOCRATE_REDIRECT_URL` removed in PR 9 |
 | D6 | Fixed in PR 4 (README env block and `.env.example`) |
 | D1–D3 | Fixed in PR 6: the deploy health check calls `http://127.0.0.1:$PORT/healthz` (PORT from the env file) and reads the version from `/api/version`; Dockerfile on Go 1.26.4, port 4000, `BIND_ADDR=0.0.0.0` in the container. The first real run found three more: #68 (migrations as the service user; rollback always restarts) and #69 (migrations from the app directory) |
-| D4, D7 | open |
+| D4 | open |
+| D7 | Done: the runbook and checks use `/api/version` |
+| Cut-over | Done 2026-12-23: API v4.0.0 and web app v3.0.0 in production; `/auth/*` answers 404; `SOCRATE_REDIRECT_URL` removed from the VPS env; app 7 keeps only the `/bff/callback` redirect URI |
 | D5 | Fixed in #56, #65 (`govulncheck` in CI) and ovander/parashift-frontend#4, #5 |
 | U1, U3 | asked (the owner's own account signed in and loaded its profile on 2026-10-01) |
 | U2 | Answered: app ID **7**, client ID `5Fev…` (the one that was in `.env.example`) |

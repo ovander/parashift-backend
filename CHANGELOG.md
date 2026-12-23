@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the Socrate compat report and the migration retrospective record the finished cut-over
+  (API v4.0.0 in production, old API host, redirect URI and `SOCRATE_REDIRECT_URL` removed; report
+  rows S10, D7).
+
 ## [4.0.0] - 2026-10-15
 
 The API takes a BFF session only. **Upgrading from v3.0.0:** deploy after web app v3.0.0 (already
