@@ -21,19 +21,19 @@ type TxRunner func(ctx context.Context, fn func(tx *repo.RepoBundle) error) erro
 
 // ScheduleService is the core scheduling domain service.
 type ScheduleService struct {
-	shiftRepo      repo.ShiftInstanceRepository
-	assignRepo     repo.ShiftAssignmentRepository
-	tmplRepo       repo.WeekTemplateRepository
-	empRepo        repo.EmployeeRepository
-	leaveRepo      repo.LeaveRequestRepository
-	availRepo      repo.AvailabilityRepository
-	storeRepo      repo.StoreRepository
-	exceptionRepo  repo.StoreExceptionRepository // optional — nil disables exception checks
-	ruleEngine     *RuleEngine                   // optional — nil disables rule evaluation
-	holidaySvc     *PublicHolidayService         // optional — nil disables holiday blocking
-	txRunner       TxRunner                      // optional — nil falls back to sequential writes
-	emitter        *event.Emitter
-	logger         *logrus.Entry
+	shiftRepo     repo.ShiftInstanceRepository
+	assignRepo    repo.ShiftAssignmentRepository
+	tmplRepo      repo.WeekTemplateRepository
+	empRepo       repo.EmployeeRepository
+	leaveRepo     repo.LeaveRequestRepository
+	availRepo     repo.AvailabilityRepository
+	storeRepo     repo.StoreRepository
+	exceptionRepo repo.StoreExceptionRepository // optional — nil disables exception checks
+	ruleEngine    *RuleEngine                   // optional — nil disables rule evaluation
+	holidaySvc    *PublicHolidayService         // optional — nil disables holiday blocking
+	txRunner      TxRunner                      // optional — nil falls back to sequential writes
+	emitter       *event.Emitter
+	logger        *logrus.Entry
 }
 
 // WithTxRunner attaches a transaction runner so multi-step schedule operations
