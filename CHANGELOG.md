@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Go 1.27.5, `golang.org/x/net` v0.64.0 and OpenTelemetry v1.47.0: fixes ten vulnerabilities
+  `govulncheck` reports as reachable (`net/http` and HTTP/2, `crypto/x509`, `encoding/json`,
+  `mime/multipart`, the OpenTelemetry SDK; GO-2026-6809 to GO-2026-7052).
+
 ### Changed
 
 - Docs: the Socrate compat report and the migration retrospective record the finished cut-over
