@@ -35,11 +35,11 @@ func assignClaimToken(emp *model.Employee) string {
 
 // EmployeeService manages employees within a store (tenant).
 type EmployeeService struct {
-	repo      repo.EmployeeRepository
-	contract  repo.ContractRepository
-	emitter   *event.Emitter
-	logger    *logrus.Entry
-	socrate   *socrate.Client // nil in tests / when Socrate is not configured
+	repo     repo.EmployeeRepository
+	contract repo.ContractRepository
+	emitter  *event.Emitter
+	logger   *logrus.Entry
+	socrate  *socrate.Client // nil in tests / when Socrate is not configured
 }
 
 // NewEmployeeService creates a new EmployeeService.
@@ -250,6 +250,13 @@ func (s *EmployeeService) ClaimByToken(ctx context.Context, token, sub, callerEm
 		return nil, apierror.BadRequest("invite token has expired").WithKey("errors.invalidInput")
 	}
 
+	// A record already bound to a Socrate account (an invite resent to an existing
+	// user) moves only to a caller whose verified e-mail matches it.
+	if emp.AuthID != "" && callerEmail == "" {
+		logger.WithField("employee_id", emp.ID).Warn("claim rejected: bound record needs a verified e-mail")
+		return nil, apierror.Forbidden("invite does not match your account").WithKey("errors.accessDenied")
+	}
+
 	// Identity binding: enforce email match when both sides are known.
 	if callerEmail != "" && emp.Email != "" && !strings.EqualFold(strings.TrimSpace(callerEmail), strings.TrimSpace(emp.Email)) {
 		logger.WithField("employee_id", emp.ID).Warn("claim rejected: invite email mismatch")
@@ -450,8 +457,9 @@ type ResendInviteResult struct {
 // The strategy mirrors Create:
 //   - Employee NOT yet in Socrate (!auth_id): call InviteUserAsService to create
 //     the Socrate account and send the invite email. On success, bind the returned
-//     auth_id so subsequent resends take the magic-link path.
-//   - Employee already in Socrate (auth_id set): send a Socrate magic link.
+//     auth_id.
+//   - Employee already in Socrate (auth_id set): issue a fresh claim token for the
+//     admin to send. Parashift has no magic-link sign-in (report row K5).
 //   - Socrate not configured: return an error (invite email is required for resend).
 func (s *EmployeeService) ResendInvite(ctx context.Context, id uuid.UUID) (*ResendInviteResult, error) {
 	logger := ctxutil.GetLogger(ctx)
@@ -499,33 +507,34 @@ func (s *EmployeeService) ResendInvite(ctx context.Context, id uuid.UUID) (*Rese
 			return &ResendInviteResult{EmailSent: socrateUser.EmailSent}, nil
 
 		case errors.Is(inviteErr, socrate.ErrUserAlreadyExists):
-			// User exists in Socrate but we don't have their ID — fall through to
-			// magic link below by returning a claim token as a safe fallback.
-			token := assignClaimToken(emp)
-			emp.UpdatedAt = time.Now()
-			_ = s.repo.Update(ctx, emp)
-			logger.WithField("employee_id", id).Info("resend invite: Socrate user exists, generated claim token")
-			return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
+			// User exists in Socrate but we don't have their ID — return a claim
+			// token, which binds the account when the user claims it.
+			logger.WithField("employee_id", id).Info("resend invite: Socrate user exists, generating claim token")
+			return s.resendClaimLink(ctx, emp)
 
 		default:
 			// Socrate call failed — generate a fresh claim token as a fallback.
 			logger.WithError(inviteErr).Warn("resend invite: Socrate invite failed, falling back to claim token")
-			token := assignClaimToken(emp)
-			emp.UpdatedAt = time.Now()
-			_ = s.repo.Update(ctx, emp)
-			return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
+			return s.resendClaimLink(ctx, emp)
 		}
 	}
 
-	// ── Path B: employee is already in Socrate — send a magic link ────────────
-	if _, err := s.socrate.SendMagicLink(ctx, emp.Email); err != nil {
-		if errors.Is(err, socrate.ErrMagicLinkRateLimited) {
-			return nil, apierror.BadRequest("invite email rate limit exceeded, please try again later").WithKey("errors.rateLimited")
-		}
-		logger.WithError(err).Error("failed to send magic link")
-		return nil, apierror.Internal("failed to resend invite").WithKey("errors.unknown")
-	}
+	// ── Path B: employee is already in Socrate — a fresh claim link ───────────
+	// Claiming it rebinds the record only to a verified, matching e-mail
+	// (ClaimByToken), so the link alone cannot move an existing account.
+	logger.WithField("employee_id", id).Info("resend invite: employee already in Socrate, generating claim token")
+	return s.resendClaimLink(ctx, emp)
+}
 
-	logger.WithField("employee_id", id).Info("resend invite: magic link sent")
-	return &ResendInviteResult{EmailSent: true}, nil
+// resendClaimLink stores a fresh claim token on emp and returns it for the
+// admin to send. It fails rather than return a token that was not saved, which
+// ClaimByToken could never find.
+func (s *EmployeeService) resendClaimLink(ctx context.Context, emp *model.Employee) (*ResendInviteResult, error) {
+	token := assignClaimToken(emp)
+	emp.UpdatedAt = time.Now()
+	if err := s.repo.Update(ctx, emp); err != nil {
+		ctxutil.GetLogger(ctx).WithError(err).Error("resend invite: failed to store claim token")
+		return nil, optimisticErr(err, apierror.Internal("failed to resend invite").WithKey("errors.unknown"))
+	}
+	return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
 }

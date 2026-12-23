@@ -179,7 +179,7 @@ Each lesson is the symptom, the cause, and the rule we keep. Times are UTC.
       remove the old `/callback` redirect URI from app 7.
 - [ ] PR 10: the runbook in the README (Caddy block, env table, deploy order, checks, symptom
       index), including this deploy's script fixes.
-- [ ] "Resend invite" sends a claim link instead of a magic link (report row K5).
+- [x] "Resend invite" sends a claim link instead of a magic link (report row K5).
 - [ ] One web app deploy script (report row D4); coverage floor; the 16 i18n lint warnings.
 - [ ] Change the database password to a random value; turn on secret scanning, private
       vulnerability reporting and branch protection once the repositories are public.

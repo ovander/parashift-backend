@@ -79,7 +79,7 @@ func NewServiceBundle(repos *repo.RepoBundle, logger *logrus.Entry, cfgs ...*con
 	}
 
 	// Build the Socrate client: OAuth calls (code exchange, refresh, revocation,
-	// profile) and service-account calls (invite emails, magic links).
+	// profile) and service-account calls (invite emails).
 	// A nil client is safe — EmployeeService degrades gracefully to the claim-token path.
 	socrateClient := newSocrateClient(cfg, logger)
 
