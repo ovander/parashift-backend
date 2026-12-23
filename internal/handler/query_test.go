@@ -7,15 +7,15 @@ import (
 
 func TestParseClampedInt(t *testing.T) {
 	cases := []struct {
-		q         string
-		def, max  int
-		want      int
+		q        string
+		def, max int
+		want     int
 	}{
-		{"", 8, 104, 8},           // unset → default
-		{"weeks=abc", 8, 104, 8},  // invalid → default
-		{"weeks=0", 8, 104, 8},    // non-positive → default
-		{"weeks=-5", 8, 104, 8},   // negative → default
-		{"weeks=12", 8, 104, 12},  // in range → value
+		{"", 8, 104, 8},             // unset → default
+		{"weeks=abc", 8, 104, 8},    // invalid → default
+		{"weeks=0", 8, 104, 8},      // non-positive → default
+		{"weeks=-5", 8, 104, 8},     // negative → default
+		{"weeks=12", 8, 104, 12},    // in range → value
 		{"weeks=9999", 8, 104, 104}, // over max → clamped
 	}
 	for _, c := range cases {
