@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- DB-1: composite indexes on hot-path tenant-scoped columns —
+  `shift_assignments(tenant_id, shift_date)`, `audit_logs(tenant_id, created_at)` and a partial
+  `employee_qualifications(tenant_id, expiry_date)` — via migration 000037 (#23).
+
 ### Fixed
 
 - "Resend invite" for an employee already in Socrate no longer fails with a 500: it returns a
