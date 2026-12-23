@@ -509,31 +509,32 @@ func (s *EmployeeService) ResendInvite(ctx context.Context, id uuid.UUID) (*Rese
 		case errors.Is(inviteErr, socrate.ErrUserAlreadyExists):
 			// User exists in Socrate but we don't have their ID — return a claim
 			// token, which binds the account when the user claims it.
-			token := assignClaimToken(emp)
-			emp.UpdatedAt = time.Now()
-			_ = s.repo.Update(ctx, emp)
-			logger.WithField("employee_id", id).Info("resend invite: Socrate user exists, generated claim token")
-			return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
+			logger.WithField("employee_id", id).Info("resend invite: Socrate user exists, generating claim token")
+			return s.resendClaimLink(ctx, emp)
 
 		default:
 			// Socrate call failed — generate a fresh claim token as a fallback.
 			logger.WithError(inviteErr).Warn("resend invite: Socrate invite failed, falling back to claim token")
-			token := assignClaimToken(emp)
-			emp.UpdatedAt = time.Now()
-			_ = s.repo.Update(ctx, emp)
-			return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
+			return s.resendClaimLink(ctx, emp)
 		}
 	}
 
 	// ── Path B: employee is already in Socrate — a fresh claim link ───────────
 	// Claiming it rebinds the record only to a verified, matching e-mail
 	// (ClaimByToken), so the link alone cannot move an existing account.
+	logger.WithField("employee_id", id).Info("resend invite: employee already in Socrate, generating claim token")
+	return s.resendClaimLink(ctx, emp)
+}
+
+// resendClaimLink stores a fresh claim token on emp and returns it for the
+// admin to send. It fails rather than return a token that was not saved, which
+// ClaimByToken could never find.
+func (s *EmployeeService) resendClaimLink(ctx context.Context, emp *model.Employee) (*ResendInviteResult, error) {
 	token := assignClaimToken(emp)
 	emp.UpdatedAt = time.Now()
 	if err := s.repo.Update(ctx, emp); err != nil {
-		logger.WithError(err).Error("resend invite: failed to store claim token")
+		ctxutil.GetLogger(ctx).WithError(err).Error("resend invite: failed to store claim token")
 		return nil, optimisticErr(err, apierror.Internal("failed to resend invite").WithKey("errors.unknown"))
 	}
-	logger.WithField("employee_id", id).Info("resend invite: employee already in Socrate, generated claim token")
 	return &ResendInviteResult{EmailSent: false, ClaimToken: &token}, nil
 }

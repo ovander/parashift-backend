@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   fresh claim link (`claim_token`, which the web app copies to the clipboard) instead of asking
   Socrate for a magic link, which Parashift does not use. Claiming a link for a record already
   bound to a Socrate account needs a verified e-mail that matches it (report row K5).
+- "Resend invite" no longer hands out a claim link whose token it failed to save (a link the
+  employee could never claim): every resend path that falls back to a link now fails instead.
 
 ## [4.0.1] - 2026-12-23
 
