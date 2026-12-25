@@ -241,14 +241,14 @@ func (s *AIService) OptimizeSchedule(
 	raw, err := s.gateway.Call(ctx, prompt)
 	if err != nil {
 		logger.WithError(err).Warn("ai: optimisation call failed, returning empty suggestions")
-		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo}, nil
+		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo, Suggestions: []dto.OptimizeScheduleSuggestion{}}, nil
 	}
 	raw = ensureLanguage(raw, locale, logger) // CR-3
 
 	var suggestions []dto.OptimizeScheduleSuggestion
 	if err := aigateway.ExtractJSONInto(raw, &suggestions); err != nil {
 		logger.WithError(err).Warn("ai: failed to parse optimisation response")
-		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo}, nil
+		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo, Suggestions: []dto.OptimizeScheduleSuggestion{}}, nil
 	}
 
 	resp := &dto.OptimizeScheduleResponse{

@@ -146,7 +146,7 @@ func (s *ScheduleService) GetWeekTemplates(ctx context.Context, tenantID, employ
 		return dto.WeekTemplateResponse{}, apierror.Internal("failed to get week templates").WithKey("errors.unknown")
 	}
 
-	var entries []dto.WeekTemplateEntry
+	entries := []dto.WeekTemplateEntry{}
 	for _, t := range templates {
 		entries = append(entries, dto.WeekTemplateEntry{
 			WeekType:  t.WeekType,

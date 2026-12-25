@@ -287,6 +287,7 @@ func (c *testClient) do(t *testing.T, method, path string, body any) *http.Respo
 	if err != nil {
 		t.Fatalf("do request %s %s: %v", method, path, err)
 	}
+	checkContract(t, req, resp)
 	return resp
 }
 
