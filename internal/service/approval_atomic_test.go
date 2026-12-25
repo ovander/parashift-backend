@@ -86,6 +86,7 @@ type swapFixture struct {
 	mine, theirs *model.ShiftAssignment
 	shiftA       *model.ShiftInstance
 	shiftB       *model.ShiftInstance
+	shifts       *testutil.MockShiftInstanceRepo
 	swaps        *testutil.MockSwapRequestRepo
 	assigns      *testutil.MockShiftAssignmentRepo
 	saved        []string // what was written, in order
@@ -120,7 +121,7 @@ func newSwapFixture() *swapFixture {
 			return nil
 		},
 	}
-	shifts := &testutil.MockShiftInstanceRepo{GetByIDFn: func(_ context.Context, _, id uuid.UUID) (*model.ShiftInstance, error) {
+	f.shifts = &testutil.MockShiftInstanceRepo{GetByIDFn: func(_ context.Context, _, id uuid.UUID) (*model.ShiftInstance, error) {
 		if id == f.shiftA.ID {
 			return f.shiftA, nil
 		}
@@ -131,7 +132,7 @@ func newSwapFixture() *swapFixture {
 	}}
 	em := newTestEmitter()
 	em.Subscribe(f.events)
-	f.svc = service.NewSwapService(f.swaps, shifts, f.assigns, emps, em, newTestLogger()).
+	f.svc = service.NewSwapService(f.swaps, f.shifts, f.assigns, emps, em, newTestLogger()).
 		WithTxRunner(recordTx(&repo.RepoBundle{SwapRequest: f.swaps, ShiftAssignment: f.assigns}, &f.ended))
 	return f
 }
@@ -183,4 +184,15 @@ func TestReviewSwap_StaysPendingWhenItCannotHappen(t *testing.T) {
 		requireConflict(t, f.accept())
 		assert.Empty(t, f.saved, "nothing is written")
 	})
+}
+
+func TestReviewSwap_DatabaseErrorIsNotAConflict(t *testing.T) {
+	f := newSwapFixture()
+	f.shifts.GetByIDFn = func(context.Context, uuid.UUID, uuid.UUID) (*model.ShiftInstance, error) {
+		return nil, errors.New("db down")
+	}
+	var appErr *apierror.AppError
+	require.ErrorAs(t, f.accept(), &appErr)
+	assert.Equal(t, http.StatusInternalServerError, appErr.StatusCode)
+	assert.Empty(t, f.saved, "nothing is written")
 }

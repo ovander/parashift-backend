@@ -349,11 +349,17 @@ func (s *SwapService) planSwap(ctx context.Context, tenantID uuid.UUID, swapRequ
 
 		// Load the new shifts to refresh the denormalized time fields.
 		targetShift, err := s.shiftRepo.GetByID(ctx, tenantID, *swapRequest.TargetShiftID)
-		if err != nil || targetShift == nil {
+		if err != nil {
+			return nil, err
+		}
+		if targetShift == nil {
 			return nil, apierror.Conflict("target shift not found").WithKey("errors.conflict")
 		}
 		originalShift, err := s.shiftRepo.GetByID(ctx, tenantID, swapRequest.ShiftInstanceID)
-		if err != nil || originalShift == nil {
+		if err != nil {
+			return nil, err
+		}
+		if originalShift == nil {
 			return nil, apierror.Conflict("original shift not found").WithKey("errors.conflict")
 		}
 
@@ -381,7 +387,10 @@ func (s *SwapService) planSwap(ctx context.Context, tenantID uuid.UUID, swapRequ
 	} else if swapRequest.TargetShiftID != nil {
 		// Move requester to a different shift — refresh the denormalized fields.
 		newShift, err := s.shiftRepo.GetByID(ctx, tenantID, *swapRequest.TargetShiftID)
-		if err != nil || newShift == nil {
+		if err != nil {
+			return nil, err
+		}
+		if newShift == nil {
 			return nil, apierror.Conflict("target shift not found").WithKey("errors.conflict")
 		}
 		requesterAssignment.ShiftInstanceID = *swapRequest.TargetShiftID
