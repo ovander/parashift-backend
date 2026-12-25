@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -47,13 +46,7 @@ func (h *PlanningModelMetricHandler) GetMetrics(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	weeksStr := r.URL.Query().Get("weeks")
-	weeks := 8 // default
-	if weeksStr != "" {
-		if w, err := strconv.Atoi(weeksStr); err == nil && w > 0 {
-			weeks = w
-		}
-	}
+	weeks := parseClampedInt(r, "weeks", 8, 104) // cap ~2 years of history (API-2)
 
 	logger.WithFields(logrus.Fields{
 		"tenant_id": tenantID,
