@@ -2,8 +2,10 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/ovander/parashift/internal/dto"
@@ -328,4 +330,28 @@ func TestE2E_ShiftSlot_TenantIsolation(t *testing.T) {
 	// TenantMiddleware overrides the request tenant with the employee's TenantID (storeA),
 	// which does not match storeB → validateStoreTenant returns false → 403.
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
+// A failed store lookup must stop the publish: without the store there is no
+// timezone and no A/B anchor, so going on would replace shifts on wrong weeks.
+func TestE2E_Templates_Publish_StopsWhenStoreLookupFails(t *testing.T) {
+	storeID := uuid.New()
+	mocks := emptyMocks()
+	withManagerEmp(mocks, storeID, "sub-mgr")
+	slot := &model.ShiftSlot{TenantScoped: model.TenantScoped{ID: uuid.New(), TenantID: storeID}, Scheme: "A", DayOfWeek: 1, StartTime: "09:00", EndTime: "17:00"}
+	mocks.slot.GetByIDFn = func(context.Context, uuid.UUID, uuid.UUID) (*model.ShiftSlot, error) { return slot, nil }
+	mocks.slot.ListBySchemeFn = func(context.Context, uuid.UUID, string) ([]*model.ShiftSlot, error) {
+		return []*model.ShiftSlot{slot}, nil
+	}
+	mocks.store.GetByIDFn = func(context.Context, uuid.UUID) (*model.Store, error) { return nil, errors.New("db down") }
+	mocks.shift.DeleteBySlotIDsFn = func(context.Context, uuid.UUID, []uuid.UUID, time.Time, time.Time) error {
+		t.Error("shifts were deleted without a store")
+		return nil
+	}
+	ts := newTestServer(t, mocks)
+
+	resp := newClient(ts, storeID, uuid.New(), "sub-mgr", "manager").
+		do(t, http.MethodPost, "/stores/"+storeID.String()+"/templates/"+slot.ID.String()+"/publish", nil)
+	drain(resp)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }

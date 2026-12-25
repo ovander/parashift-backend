@@ -14,8 +14,8 @@ import (
 
 // RevocationHandler exposes instant session revocation: a user can revoke their
 // own sessions, and a platform admin can revoke any employee's sessions. Both
-// raise the subject's token revocation floor so previously-issued tokens stop
-// being accepted before their natural expiry (backendkit v1.8.0).
+// raise the subject's revocation floor: every BFF session started before it ends
+// at its next request, and tokens issued before it are refused.
 type RevocationHandler struct {
 	revSvc *service.RevocationService
 	empSvc *service.EmployeeService
