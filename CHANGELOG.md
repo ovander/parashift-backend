@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- `GET /stores/{storeId}/employees` and `/employees/{employeeId}` no longer show employees their
+  colleagues' unclaimed invite token and account id; managers and admins still see them.
+
 ### Fixed
 
 - Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
