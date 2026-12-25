@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
+  `GET /public-holidays`, `PATCH /me/locale` and `POST /me/sessions/revoke` answered 401 to a user
+  with no store, which is every platform admin.
+
 ## [4.0.2] - 2026-12-25
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
