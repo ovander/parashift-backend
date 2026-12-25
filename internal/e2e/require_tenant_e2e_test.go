@@ -44,6 +44,13 @@ func TestE2E_RequireTenant_BlocksTenantlessStoreRoute(t *testing.T) {
 		drain(resp)
 		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, path)
 	}
+
+	// The same guard lets a request with a tenant through.
+	storeID := uuid.NewString()
+	resp := rawGet(t, ts.URL+"/api/v1/stores/"+storeID+"/employees",
+		map[string]string{hTenantID: storeID, hSub: "admin-sub", hRole: "admin"})
+	drain(resp)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
 // Regression (v2.4.0 to v4.0.1): RequireTenant also covered the routes that
