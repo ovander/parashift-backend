@@ -8,7 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [4.0.2] - 2026-12-25
 
-Fix release. **Upgrading from v4.0.1:** no migration, no env change; deploy as usual.
+Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
+migration step; back up the database first); no env change.
+
+### Added
+
+- DB-1: composite indexes on hot-path tenant-scoped columns —
+  `shift_assignments(tenant_id, shift_date)`, `audit_logs(tenant_id, created_at)` and a partial
+  `employee_qualifications(tenant_id, expiry_date)` — via migration 000037 (#23).
 
 ### Fixed
 
