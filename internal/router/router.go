@@ -122,16 +122,10 @@ func NewRouter(cfg *config.Config, handlers *handler.HandlerBundle, mw Middlewar
 
 			r.Use(mw.Tenant.Handler)
 
-			// Standard CRUD operations (5s timeout)
+			// Routes about the caller or global reference data. They need no store,
+			// so they sit outside RequireTenant: a platform admin has no tenant, and
+			// the web app cannot sign one in without /me and /options.
 			r.With(httpware.Timeout(5 * time.Second)).Group(func(r chi.Router) {
-
-				// Fail closed: every handler in this group is tenant-scoped, so reject
-				// any request that reached here without a tenant in context rather than
-				// letting it run against the nil tenant (backendkit v1.8.0). Admins are
-				// not affected — their cross-tenant surface lives under /admin, which is
-				// intentionally outside this group.
-				r.Use(httpware.RequireTenant)
-
 				// Global option lists — single source of truth for all selectable values.
 				// No RBAC required: any authenticated user may read options.
 				r.Get("/options", handlers.Options.GetOptions)
@@ -139,13 +133,24 @@ func NewRouter(cfg *config.Config, handlers *handler.HandlerBundle, mw Middlewar
 				// Public holiday reference data (French government API, cached in DB)
 				r.Get("/public-holidays", handlers.PublicHoliday.List)
 
-				// Current user endpoints
 				r.Get("/me", handlers.Me.GetProfile)
 				r.Patch("/me/locale", handlers.Me.UpdateLocale)
-				r.Get("/me/schedule", handlers.Me.GetMySchedule)
-				r.Get("/me/schedule.ics", handlers.Me.ExportICS)
 				// Self-service "log out everywhere": revoke all of the caller's sessions.
 				r.Post("/me/sessions/revoke", handlers.Revocation.RevokeMine)
+			})
+
+			// Standard CRUD operations (5s timeout)
+			r.With(httpware.Timeout(5 * time.Second)).Group(func(r chi.Router) {
+
+				// Fail closed: every handler in this group is tenant-scoped, so reject
+				// any request that reached here without a tenant in context rather than
+				// letting it run against the nil tenant. That includes platform admins:
+				// their cross-tenant surface is /admin, outside this group.
+				r.Use(httpware.RequireTenant)
+
+				// The caller's own shifts
+				r.Get("/me/schedule", handlers.Me.GetMySchedule)
+				r.Get("/me/schedule.ics", handlers.Me.ExportICS)
 
 				// Store endpoints
 				r.Get("/stores/me", handlers.Store.GetMyStore)

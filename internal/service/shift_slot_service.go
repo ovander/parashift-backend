@@ -130,20 +130,20 @@ func (s *ShiftSlotService) PublishScheme(ctx context.Context, tenantID, slotID u
 		return 0, nil
 	}
 
-	// 3. Load the store so day/week math uses its timezone (ARC-4), not UTC.
+	// 3. Load the store: its timezone decides what "today" is, its anchor which
+	// weeks are A or B. Without it the shifts below would land on wrong weeks.
 	store, err := s.storeRepo.GetByID(ctx, tenantID)
-	if err != nil || store == nil {
-		// Fall back to UTC anchor/timezone (week 1 = scheme A).
-		store = nil
+	if err != nil {
+		logger.WithError(err).Error("failed to get store")
+		return 0, apierror.Internal("failed to get store").WithKey("errors.unknown")
 	}
-	loc := timeutil.Location("")
+	var tz string
 	if store != nil {
-		loc = timeutil.Location(store.Timezone)
+		tz = store.Timezone
 	}
 
-	// 4. Determine the date range: next publishWeeks weeks from today's Monday,
-	// computed in the store's timezone so "today" is the correct local day.
-	today := timeutil.StartOfDay(time.Now(), loc)
+	// 4. Determine the date range: next publishWeeks weeks from today's Monday.
+	today := timeutil.Today(time.Now(), timeutil.Location(tz))
 	weekday := int(today.Weekday()) // 0=Sunday, 1=Monday...
 	daysToMonday := (8 - weekday) % 7
 	if daysToMonday == 0 {
