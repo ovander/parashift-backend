@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
   when the store cannot be read, instead of guessing its timezone and A/B weeks.
 - Revoking a user's sessions now signs them out everywhere. Since the BFF, a revoked session came
   back at its next token refresh. Signing in again within the same second as the revocation works.
+- Approving a leave, or accepting a swap, now succeeds or fails as a whole. An approved leave could
+  leave the employee on a shift, and a swap that a rule blocked, or that failed, stayed "accepted".
+  When someone else changed an assignment meanwhile, the answer is 409 and nothing is saved.
 
 ## [4.0.2] - 2026-12-25
 

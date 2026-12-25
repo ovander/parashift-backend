@@ -67,8 +67,8 @@ func NewServiceBundle(repos *repo.RepoBundle, logger *logrus.Entry, cfgs ...*con
 
 	swap := NewSwapService(
 		repos.SwapRequest, repos.ShiftInstance, repos.ShiftAssignment, repos.Employee,
-		repos.DB, emitter, logger.WithField("service", "swap"),
-	).WithRuleEngine(ruleEngine)
+		emitter, logger.WithField("service", "swap"),
+	).WithRuleEngine(ruleEngine).WithTxRunner(repos.WithTx)
 
 	// Build AI service — requires an API key. When not configured the service is
 	// still created but gateway calls will fail gracefully (degrade to nil results).
@@ -139,7 +139,7 @@ func NewServiceBundle(repos *repo.RepoBundle, logger *logrus.Entry, cfgs ...*con
 		).WithHolidayService(publicHolidaySvc).
 			WithStoreExceptionRepo(repos.StoreException),
 		Availability:        NewAvailabilityService(repos.Availability, repos.Employee, emitter, logger.WithField("service", "availability")),
-		Leave:               NewLeaveService(repos.LeaveRequest, repos.Employee, repos.ShiftAssignment, repos.ShiftInstance, emitter, logger.WithField("service", "leave")),
+		Leave:               NewLeaveService(repos.LeaveRequest, repos.Employee, repos.ShiftAssignment, repos.ShiftInstance, emitter, logger.WithField("service", "leave")).WithTxRunner(repos.WithTx),
 		Swap:                swap,
 		Admin:               NewAdminService(repos.AuditLog, repos.DB, logger.WithField("service", "admin")),
 		AdminDashboard:      NewAdminDashboardService(repos.DB, logger.WithField("service", "admin_dashboard")),

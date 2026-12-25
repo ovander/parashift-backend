@@ -20,8 +20,15 @@ type LeaveService struct {
 	empRepo    repo.EmployeeRepository
 	assignRepo repo.ShiftAssignmentRepository
 	shiftRepo  repo.ShiftInstanceRepository
+	txRunner   TxRunner // nil in tests: writes run without a transaction
 	emitter    *event.Emitter
 	logger     *logrus.Entry
+}
+
+// WithTxRunner makes an approval and the assignments it cancels one transaction.
+func (s *LeaveService) WithTxRunner(r TxRunner) *LeaveService {
+	s.txRunner = r
+	return s
 }
 
 // NewLeaveService creates a new LeaveService.
@@ -132,20 +139,34 @@ func (s *LeaveService) ReviewLeaveRequest(ctx context.Context, tenantID, id uuid
 	leave.ReviewedAt = &now
 	leave.UpdatedAt = now
 
-	if err := s.repo.Update(ctx, leave); err != nil {
-		logger.WithError(err).Error("failed to update leave request")
+	// The approval and the assignments it cancels succeed or fail together: an
+	// approved leave must never keep the employee on a shift.
+	var cancelled []*model.ShiftAssignment
+	base := &repo.RepoBundle{LeaveRequest: s.repo, ShiftAssignment: s.assignRepo, ShiftInstance: s.shiftRepo}
+	if err := runInTx(ctx, s.txRunner, base, func(tx *repo.RepoBundle) error {
+		if err := tx.LeaveRequest.Update(ctx, leave); err != nil {
+			return err
+		}
+		if leave.Status != model.LeaveStatusApproved {
+			return nil
+		}
+		var err error
+		cancelled, err = cancelAssignmentsInLeave(ctx, tx, tenantID, leave)
+		return err
+	}); err != nil {
+		logger.WithError(err).Error("failed to review leave request")
 		return nil, optimisticErr(err, apierror.Internal("failed to update leave request").WithKey("errors.unknown"))
 	}
 
-	// If approved, cancel assignments in the leave period
-	if req.Status == model.LeaveStatusApproved {
-		if err := s.cancelAssignmentsInLeave(ctx, tenantID, leave); err != nil {
-			logger.WithError(err).Error("failed to cancel assignments during leave")
-			// Log but don't fail the operation
-		}
+	// Events go out after the commit.
+	for _, a := range cancelled {
+		s.emitter.Publish(event.Event{
+			Type:     event.TypeAssignmentUpdated,
+			TenantID: tenantID,
+			UserID:   ctxutil.GetUserID(ctx),
+			Payload:  a,
+		})
 	}
-
-	// Publish event
 	s.emitter.Publish(event.Event{
 		Type:     event.TypeLeaveUpdated,
 		TenantID: tenantID,
@@ -178,9 +199,9 @@ func (s *LeaveService) GetLeaveImpact(ctx context.Context, tenantID, id uuid.UUI
 	}
 
 	var (
-		affectedShifts     []dto.LeaveImpactShift
-		totalHoursLost     float64
-		uncoveredShifts    int
+		affectedShifts  []dto.LeaveImpactShift
+		totalHoursLost  float64
+		uncoveredShifts int
 	)
 
 	for _, a := range assignments {
@@ -317,55 +338,39 @@ func (s *LeaveService) ListByStore(ctx context.Context, tenantID uuid.UUID, stat
 	return leaves, total, nil
 }
 
-// cancelAssignmentsInLeave cancels all shift assignments for the employee during the leave period
-// and marks the affected shifts as NeedsCover=true so the planner can see open gaps.
-func (s *LeaveService) cancelAssignmentsInLeave(ctx context.Context, tenantID uuid.UUID, leave *model.LeaveRequest) error {
-	logger := ctxutil.GetLogger(ctx)
-
-	// Get all assignments for the employee during the leave period
-	assignments, err := s.assignRepo.ListByEmployee(ctx, tenantID, leave.EmployeeID, leave.StartDate, leave.EndDate)
+// cancelAssignmentsInLeave cancels the employee's confirmed and pending
+// assignments during the leave and flags their shifts as needing cover, so the
+// planner shows the gaps. It returns the cancelled assignments.
+func cancelAssignmentsInLeave(ctx context.Context, tx *repo.RepoBundle, tenantID uuid.UUID, leave *model.LeaveRequest) ([]*model.ShiftAssignment, error) {
+	assignments, err := tx.ShiftAssignment.ListByEmployee(ctx, tenantID, leave.EmployeeID, leave.StartDate, leave.EndDate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Cancel each assignment and flag the parent shift as needing cover.
-	// We cancel both "confirmed" and "pending" assignments — any active assignment
-	// should be removed when the employee is on approved leave. Already-cancelled
-	// assignments are skipped to avoid redundant writes.
-	for _, assignment := range assignments {
-		if assignment.Status != model.AssignmentStatusCancelled {
-			assignment.Status = model.AssignmentStatusCancelled
-			assignment.UpdatedAt = time.Now()
+	var cancelled []*model.ShiftAssignment
+	for _, a := range assignments {
+		if a.Status == model.AssignmentStatusCancelled {
+			continue
+		}
+		a.Status = model.AssignmentStatusCancelled
+		a.UpdatedAt = time.Now()
+		if err := tx.ShiftAssignment.Update(ctx, a); err != nil {
+			return nil, err
+		}
+		cancelled = append(cancelled, a)
 
-			if err := s.assignRepo.Update(ctx, assignment); err != nil {
-				logger.WithError(err).Error("failed to cancel assignment during leave")
-				// Continue to next assignment
-				continue
-			}
-
-			// Publish event for each cancelled assignment
-			s.emitter.Publish(event.Event{
-				Type:     event.TypeAssignmentUpdated,
-				TenantID: tenantID,
-				UserID:   ctxutil.GetUserID(ctx),
-				Payload:  assignment,
-			})
-
-			// Mark the parent shift as needing cover so the planner can identify the gap.
-			shift, err := s.shiftRepo.GetByID(ctx, tenantID, assignment.ShiftInstanceID)
-			if err != nil || shift == nil {
-				logger.WithError(err).Warn("could not load shift to set NeedsCover — skipping")
-				continue
-			}
-			if !shift.NeedsCover {
-				shift.NeedsCover = true
-				shift.UpdatedAt = time.Now()
-				if err := s.shiftRepo.Update(ctx, shift); err != nil {
-					logger.WithError(err).Warn("failed to set NeedsCover on shift")
-				}
-			}
+		shift, err := tx.ShiftInstance.GetByID(ctx, tenantID, a.ShiftInstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if shift == nil || shift.NeedsCover {
+			continue
+		}
+		shift.NeedsCover = true
+		shift.UpdatedAt = time.Now()
+		if err := tx.ShiftInstance.Update(ctx, shift); err != nil {
+			return nil, err
 		}
 	}
-
-	return nil
+	return cancelled, nil
 }

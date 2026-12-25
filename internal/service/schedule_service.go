@@ -19,6 +19,14 @@ import (
 // *repo.RepoBundle.WithTx satisfies this; tests can supply a fake.
 type TxRunner func(ctx context.Context, fn func(tx *repo.RepoBundle) error) error
 
+// runInTx runs fn in one transaction, or on base when no runner is set (tests).
+func runInTx(ctx context.Context, run TxRunner, base *repo.RepoBundle, fn func(tx *repo.RepoBundle) error) error {
+	if run == nil {
+		return fn(base)
+	}
+	return run(ctx, fn)
+}
+
 // ScheduleService is the core scheduling domain service.
 type ScheduleService struct {
 	shiftRepo     repo.ShiftInstanceRepository
