@@ -270,6 +270,8 @@ func (s *AIService) OptimizeSchedule(
 func (s *AIService) GenerateInsights(ctx context.Context, tenantID uuid.UUID) error {
 	logger := ctxutil.GetLogger(ctx)
 
+	// shortcut: background insight window still uses server-UTC day math, not the
+	// store timezone; switch to timeutil.StartOfDay(loc) if insight timing drifts (ARC-4).
 	from := time.Now().Truncate(24 * time.Hour)
 	to := from.AddDate(0, 0, 7)
 

@@ -25,6 +25,11 @@ migration step; back up the database first); no env change.
 
 ### Fixed
 
+- ARC-4: day/week boundary math now uses the store's timezone instead of UTC /
+  `time.Truncate(24h)`, fixing off-by-one near midnight and across DST. New
+  `internal/pkg/timeutil` (`Location`, `StartOfDay`, `StartOfWeek`) with DST golden
+  tests; wired into shift-slot publishing ("today") and week-assignment reset (#25).
+
 - "Resend invite" for an employee already in Socrate no longer fails with a 500: it returns a
   fresh claim link (`claim_token`, which the web app copies to the clipboard) instead of asking
   Socrate for a magic link, which Parashift does not use. Claiming a link for a record already

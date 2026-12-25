@@ -9,6 +9,7 @@ import (
 	"github.com/ovander/backendkit/ctxutil"
 	"github.com/ovander/parashift/internal/dto"
 	"github.com/ovander/parashift/internal/model"
+	"github.com/ovander/parashift/internal/pkg/timeutil"
 	"github.com/ovander/parashift/internal/repo"
 	"github.com/sirupsen/logrus"
 )
@@ -129,8 +130,20 @@ func (s *ShiftSlotService) PublishScheme(ctx context.Context, tenantID, slotID u
 		return 0, nil
 	}
 
-	// 3. Determine the date range: next publishWeeks weeks from today's Monday.
-	today := time.Now().UTC().Truncate(24 * time.Hour)
+	// 3. Load the store so day/week math uses its timezone (ARC-4), not UTC.
+	store, err := s.storeRepo.GetByID(ctx, tenantID)
+	if err != nil || store == nil {
+		// Fall back to UTC anchor/timezone (week 1 = scheme A).
+		store = nil
+	}
+	loc := timeutil.Location("")
+	if store != nil {
+		loc = timeutil.Location(store.Timezone)
+	}
+
+	// 4. Determine the date range: next publishWeeks weeks from today's Monday,
+	// computed in the store's timezone so "today" is the correct local day.
+	today := timeutil.StartOfDay(time.Now(), loc)
 	weekday := int(today.Weekday()) // 0=Sunday, 1=Monday...
 	daysToMonday := (8 - weekday) % 7
 	if daysToMonday == 0 {
@@ -139,12 +152,6 @@ func (s *ShiftSlotService) PublishScheme(ctx context.Context, tenantID, slotID u
 	from := today.AddDate(0, 0, daysToMonday)
 	to := from.AddDate(0, 0, publishWeeks*7-1)
 
-	// 4. Determine the A/B week anchor for this store.
-	store, err := s.storeRepo.GetByID(ctx, tenantID)
-	if err != nil || store == nil {
-		// Fall back to from as anchor (week 1 = scheme A)
-		store = nil
-	}
 	anchor := from
 	if store != nil && store.ABWeekAnchor != nil {
 		anchor = *store.ABWeekAnchor
