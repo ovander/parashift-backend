@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-25
+
+Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
+migration step; back up the database first); no env change.
+
 ### Added
 
 - DB-1: composite indexes on hot-path tenant-scoped columns —
