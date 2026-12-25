@@ -1,0 +1,280 @@
+openapi: 3.0.3
+info:
+  title: Parashift API
+  version: "4.1.0"
+  description: >
+    Shift-planning API for pharmacies (multi-tenant: one store = one tenant).
+
+    Authentication is Backend-for-Frontend (BFF): the browser signs in via `/bff`
+    and holds only the `__Host-` session cookie plus a CSRF token; no endpoint
+    ever returns a bearer token. Every `/api/v1` route needs the session cookie,
+    and unsafe methods (POST/PUT/PATCH/DELETE) also need the `X-CSRF-Token` header.
+
+    This document is maintained by hand and validated in CI
+    (`internal/apispec`). It describes the route surface, auth and pagination
+    contract; large request/response bodies are summarised as generic objects.
+servers:
+  - url: /
+    description: Same-origin (the SPA calls the API under its own origin)
+tags:
+  - name: Auth (BFF)
+  - name: Health
+  - name: Self
+  - name: Stores
+  - name: Employees
+  - name: Schedule
+  - name: Leave & swaps
+  - name: Admin
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-parashift_session
+      description: HttpOnly BFF session cookie set by `/bff/callback`.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Required on POST/PUT/PATCH/DELETE under `/api/v1`.
+  parameters:
+    page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+      description: 1-based page number.
+    perPage:
+      name: per_page
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      description: Page size; clamped to 100.
+    storeId:
+      name: storeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        key: { type: string, description: "i18n key (e.g. errors.conflict)" }
+      required: [error]
+    Paged:
+      type: object
+      properties:
+        data: { type: array, items: {} }
+        page: { type: integer }
+        perPage: { type: integer }
+        totalItems: { type: integer, format: int64 }
+    Object:
+      type: object
+      additionalProperties: true
+  responses:
+    Unauthorized:
+      description: Missing/invalid session or CSRF token.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: Authenticated but not permitted.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Resource not found.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: Conflict (e.g. optimistic-lock or scheduling conflict).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+security:
+  - sessionCookie: []
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses: { "200": { description: OK } }
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe (checks the database)
+      security: []
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready }
+  /api/version:
+    get:
+      tags: [Health]
+      summary: Build version
+      security: []
+      responses: { "200": { description: Version info } }
+
+  /bff/login:
+    get:
+      tags: [Auth (BFF)]
+      summary: Begin sign-in (redirects to Socrate with PKCE)
+      security: []
+      parameters:
+        - { name: return_to, in: query, schema: { type: string } }
+      responses: { "302": { description: Redirect to the identity provider } }
+  /bff/callback:
+    get:
+      tags: [Auth (BFF)]
+      summary: OAuth callback; sets the session cookie
+      security: []
+      responses: { "302": { description: Redirect back to the app } }
+  /bff/session:
+    get:
+      tags: [Auth (BFF)]
+      summary: Current session (never returns a token)
+      security: []
+      responses:
+        "200":
+          description: "{ authenticated, user, csrf }"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+  /bff/logout:
+    post:
+      tags: [Auth (BFF)]
+      summary: Revoke the refresh token and clear the session
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      responses: { "204": { description: Logged out } }
+
+  /api/v1/me:
+    get:
+      tags: [Self]
+      summary: Current user's profile
+      responses:
+        "200": { description: Profile, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/me/schedule:
+    get:
+      tags: [Self]
+      summary: Current user's shifts for a date range
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - { $ref: "#/components/parameters/page" }
+        - { $ref: "#/components/parameters/perPage" }
+      responses:
+        "200": { description: Paged shifts, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/me/sessions/revoke:
+    post:
+      tags: [Self]
+      summary: Revoke all of the caller's own sessions
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/stores/me:
+    get:
+      tags: [Stores]
+      summary: The caller's store
+      responses:
+        "200": { description: Store, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    put:
+      tags: [Stores]
+      summary: Update the caller's store
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/stores/{storeId}/employees:
+    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    get:
+      tags: [Employees]
+      summary: List employees in a store
+      parameters:
+        - { $ref: "#/components/parameters/page" }
+        - { $ref: "#/components/parameters/perPage" }
+      responses:
+        "200": { description: Paged employees, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Employees]
+      summary: Create an employee
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/stores/{storeId}/schedule:
+    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    get:
+      tags: [Schedule]
+      summary: Shifts for a store within a date range
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - { $ref: "#/components/parameters/page" }
+        - { $ref: "#/components/parameters/perPage" }
+      responses:
+        "200": { description: Paged shifts, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/stores/{storeId}/assignments:
+    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    post:
+      tags: [Schedule]
+      summary: Assign an employee to a shift (runs scheduling rules)
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+      responses:
+        "201": { description: Assignment + advisory rule violations, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/stores/{storeId}/leave-requests:
+    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    get:
+      tags: [Leave & swaps]
+      summary: List leave requests
+      parameters:
+        - { $ref: "#/components/parameters/page" }
+        - { $ref: "#/components/parameters/perPage" }
+      responses:
+        "200": { description: Paged leave requests, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Leave & swaps]
+      summary: Create a leave request
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
+
+  /api/v1/admin/employees:
+    get:
+      tags: [Admin]
+      summary: Cross-tenant employee list (platform admin only)
+      parameters:
+        - { $ref: "#/components/parameters/page" }
+        - { $ref: "#/components/parameters/perPage" }
+      responses:
+        "200": { description: Paged employees, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/admin/employees/{employeeId}/sessions/revoke:
+    post:
+      tags: [Admin]
+      summary: Revoke a target employee's sessions (platform admin only)
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      parameters:
+        - { name: employeeId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Forbidden" }

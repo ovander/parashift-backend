@@ -253,6 +253,10 @@ The router, `internal/router/router.go`, is authoritative, including the permiss
 requires (`schedule:manage`, `employees:manage`, `store:manage`, `leave:manage`, `swap:manage`,
 `platform:admin`, …).
 
+A machine-readable **OpenAPI 3 contract** for consumers lives at
+[`internal/apispec/openapi.yaml`](internal/apispec/openapi.yaml); it is hand-maintained and
+validated in CI (`internal/apispec` fails the build if it becomes invalid).
+
 ### Query conventions
 
 One convention across all list and query endpoints (API-2):

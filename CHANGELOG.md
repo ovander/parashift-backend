@@ -16,6 +16,8 @@ migration step; back up the database first); no env change.
 - DB-1: composite indexes on hot-path tenant-scoped columns —
   `shift_assignments(tenant_id, shift_date)`, `audit_logs(tenant_id, created_at)` and a partial
   `employee_qualifications(tenant_id, expiry_date)` — via migration 000037 (#23).
+- API-1: machine-readable OpenAPI 3 contract at `internal/apispec/openapi.yaml`, embedded and
+  validated in CI (invalid spec fails the build), linked from the README for consumers (#26).
 
 ### Changed
 
