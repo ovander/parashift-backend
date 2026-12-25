@@ -24,7 +24,6 @@ func newSwapHandler(
 	svc := service.NewSwapService(
 		swapRepo, shiftRepo, assignRepo,
 		&testutil.MockEmployeeRepo{},
-		nil,
 		newTestEmitter(), newTestLogger(),
 	)
 	return handler.NewSwapHandler(svc)
@@ -58,7 +57,7 @@ func TestSwapHandler_Create_OK(t *testing.T) {
 		},
 	}
 
-	svc := service.NewSwapService(swapRepo, shiftRepo, assignRepo, &testutil.MockEmployeeRepo{}, nil, newTestEmitter(), newTestLogger())
+	svc := service.NewSwapService(swapRepo, shiftRepo, assignRepo, &testutil.MockEmployeeRepo{}, newTestEmitter(), newTestLogger())
 	h := handler.NewSwapHandler(svc)
 
 	body := jsonBody(dto.CreateSwapRequest{

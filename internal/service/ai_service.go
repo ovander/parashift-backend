@@ -241,14 +241,14 @@ func (s *AIService) OptimizeSchedule(
 	raw, err := s.gateway.Call(ctx, prompt)
 	if err != nil {
 		logger.WithError(err).Warn("ai: optimisation call failed, returning empty suggestions")
-		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo}, nil
+		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo, Suggestions: []dto.OptimizeScheduleSuggestion{}}, nil
 	}
 	raw = ensureLanguage(raw, locale, logger) // CR-3
 
 	var suggestions []dto.OptimizeScheduleSuggestion
 	if err := aigateway.ExtractJSONInto(raw, &suggestions); err != nil {
 		logger.WithError(err).Warn("ai: failed to parse optimisation response")
-		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo}, nil
+		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo, Suggestions: []dto.OptimizeScheduleSuggestion{}}, nil
 	}
 
 	resp := &dto.OptimizeScheduleResponse{
@@ -270,8 +270,8 @@ func (s *AIService) OptimizeSchedule(
 func (s *AIService) GenerateInsights(ctx context.Context, tenantID uuid.UUID) error {
 	logger := ctxutil.GetLogger(ctx)
 
-	// shortcut: background insight window still uses server-UTC day math, not the
-	// store timezone; switch to timeutil.StartOfDay(loc) if insight timing drifts (ARC-4).
+	// shortcut: the insight window starts on the UTC day; use timeutil.Today with the
+	// store's timezone once a job calls this (nothing does yet).
 	from := time.Now().Truncate(24 * time.Hour)
 	to := from.AddDate(0, 0, 7)
 

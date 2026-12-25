@@ -221,7 +221,7 @@ func newBFF(cfg *config.Config, services *service.ServiceBundle, log *logrus.Ent
 	}
 	store := bff.NewMemoryStore(cfg.BFF.IdleTTL, cfg.BFF.AbsoluteTTL)
 	gw := &bff.Gateway{
-		Store: store,
+		Store: middleware.EndRevokedSessions(store, services.Revocation.SessionRevoked),
 		Cookie: bff.CookieConfig{
 			Name:   cfg.BFF.CookieName,
 			Secure: !cfg.BFF.InsecureCookie, // Validate allows false only over http outside production

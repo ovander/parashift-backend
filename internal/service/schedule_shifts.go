@@ -226,7 +226,7 @@ func (s *shiftService) ListMyShifts(ctx context.Context, tenantID, employeeID uu
 	}
 
 	if len(assignments) == 0 {
-		return nil, nil
+		return []*ShiftWithAssignment{}, nil
 	}
 
 	// Collect unique shift IDs for a single batch query.
@@ -250,7 +250,7 @@ func (s *shiftService) ListMyShifts(ctx context.Context, tenantID, employeeID uu
 		shiftByID[sh.ID] = sh
 	}
 
-	var items []*ShiftWithAssignment
+	items := []*ShiftWithAssignment{}
 	for _, a := range assignments {
 		sh, ok := shiftByID[a.ShiftInstanceID]
 		if !ok {

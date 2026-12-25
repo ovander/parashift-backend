@@ -18,10 +18,10 @@ import (
 const revocationCacheTTL = 15 * time.Second
 
 // RevocationService enforces and manages instant session revocation. It backs
-// jwtauth.WithRevocationCheck: a token is rejected when it was issued at or
-// before the subject's revocation floor (RevokedAfter). Revoking a subject's
-// sessions raises that floor to "now", so every token minted earlier — across
-// the fleet — stops being accepted, while a fresh login (later iat) works again.
+// jwtauth.WithRevocationCheck (a token issued before the subject's revocation
+// floor is rejected) and the BFF session store (a session started before the
+// floor is ended, see SessionRevoked). Revoking a subject's sessions raises that
+// floor to "now"; a fresh login works again.
 type RevocationService struct {
 	repo   repo.TokenRevocationRepository
 	logger *logrus.Entry
@@ -76,14 +76,31 @@ func (s *RevocationService) CheckToken(ctx context.Context, claims *jwtauth.Socr
 	if claims.IssuedAt == nil {
 		return apierror.Unauthorized("token revoked").WithKey("errors.tokenRevoked")
 	}
-	// Reject tokens issued at or before the floor (fail closed on the boundary).
-	if !claims.IssuedAt.Time.After(entry.revokedAfter) {
+	// iat has whole seconds, so compare whole seconds: a sign-in in the same
+	// second as the revocation must work. A token of that second from before the
+	// revocation passes here, but the session it lives in does not:
+	// SessionRevoked is exact, and production accepts sessions only.
+	if claims.IssuedAt.Before(entry.revokedAfter.Truncate(time.Second)) {
 		return apierror.Unauthorized("token revoked").WithKey("errors.tokenRevoked")
 	}
 	return nil
 }
 
-// RevokeSessions invalidates every access token currently held by sub by raising
+// SessionRevoked reports whether a BFF session of sub that started at startedAt
+// was revoked since. Like CheckToken it lets the session through, and logs, when
+// the floor cannot be loaded.
+func (s *RevocationService) SessionRevoked(sub string, startedAt time.Time) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	entry, err := s.floor(ctx, sub)
+	if err != nil {
+		s.logger.WithError(err).WithField("sub", sub).Warn("session revocation check skipped: could not load floor")
+		return false
+	}
+	return entry.found && !startedAt.After(entry.revokedAfter)
+}
+
+// RevokeSessions ends every session and access token currently held by sub by raising
 // its revocation floor to now. It updates the local cache immediately so this
 // replica enforces without waiting for the cache TTL; other replicas converge
 // within revocationCacheTTL.
@@ -95,9 +112,7 @@ func (s *RevocationService) RevokeSessions(ctx context.Context, sub string) erro
 	if err := s.repo.Upsert(ctx, sub, at); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.cache[sub] = revEntry{revokedAfter: at, found: true, expiry: at.Add(s.ttl)}
-	s.mu.Unlock()
+	s.remember(sub, revEntry{revokedAfter: at, found: true, expiry: at.Add(s.ttl)})
 	s.logger.WithField("sub", sub).Info("revoked all active sessions for subject")
 	return nil
 }
@@ -124,8 +139,17 @@ func (s *RevocationService) floor(ctx context.Context, sub string) (revEntry, er
 		e.revokedAfter = rec.RevokedAfter
 	}
 
+	return s.remember(sub, e), nil
+}
+
+// remember caches e and returns it. A floor only ever rises, so a lookup that
+// began before a revocation cannot lower the one cached since.
+func (s *RevocationService) remember(sub string, e revEntry) revEntry {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.cache[sub]; old.found && old.revokedAfter.After(e.revokedAfter) {
+		e.found, e.revokedAfter = true, old.revokedAfter
+	}
 	s.cache[sub] = e
-	s.mu.Unlock()
-	return e, nil
+	return e
 }

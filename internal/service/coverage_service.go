@@ -243,7 +243,7 @@ func (s *CoverageService) ComputeForDateRange(ctx context.Context, tenantID uuid
 		}
 	}
 
-	var slots []dto.CoverageSlot
+	slots := []dto.CoverageSlot{}
 	gapCount := 0
 
 	currentDate := from
@@ -310,7 +310,7 @@ func (s *CoverageService) ComputeForDateRange(ctx context.Context, tenantID uuid
 							logger.Warnf("coverage: employee %s NOT FOUND in pre-loaded map (req.RequiredRole=%q) — employee may belong to different tenant", assign.EmployeeID, req.RequiredRole)
 						} else {
 							logger.Infof("coverage: role check — emp=%s job_role=%q req.RequiredRole=%q match=%v",
-							assign.EmployeeID, emp.JobRole, req.RequiredRole, emp.JobRole == req.RequiredRole)
+								assign.EmployeeID, emp.JobRole, req.RequiredRole, emp.JobRole == req.RequiredRole)
 							if emp.JobRole == req.RequiredRole {
 								rolePresent = true
 							}
@@ -367,7 +367,7 @@ func (s *CoverageService) GetGaps(ctx context.Context, tenantID uuid.UUID, from,
 		return nil, err
 	}
 
-	var gaps []dto.CoverageSlot
+	gaps := []dto.CoverageSlot{}
 	for _, slot := range report.Items { // was report.Slots (int) — now report.Items ([]CoverageSlot)
 		if slot.Status != CoverageOK {
 			gaps = append(gaps, slot)
@@ -408,4 +408,3 @@ func timeOverlaps(startA, endA, startB, endB string) bool {
 
 	return sA < eB && eA > sB
 }
-

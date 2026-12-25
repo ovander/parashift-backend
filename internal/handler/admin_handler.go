@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -25,16 +26,16 @@ func NewAdminHandler(svc *service.AdminService) *AdminHandler {
 
 // auditLogResponse is the JSON shape returned for a single audit log entry.
 type auditLogResponse struct {
-	ID           uuid.UUID `json:"id"`
-	TenantID     uuid.UUID `json:"tenant_id"`
-	ActorID      uuid.UUID `json:"actor_id"`
-	ActorName    string    `json:"actor_name"`   // resolved employee name
-	Action       string    `json:"action"`
-	ResourceType string    `json:"resource_type"`
-	ResourceID   string    `json:"resource_id"`
-	After        []byte    `json:"after,omitempty"`
-	Before       []byte    `json:"before,omitempty"`
-	CreatedAt    string    `json:"created_at"`
+	ID           uuid.UUID       `json:"id"`
+	TenantID     uuid.UUID       `json:"tenant_id"`
+	ActorID      uuid.UUID       `json:"actor_id"`
+	ActorName    string          `json:"actor_name"` // resolved employee name
+	Action       string          `json:"action"`
+	ResourceType string          `json:"resource_type"`
+	ResourceID   string          `json:"resource_id"`
+	After        json.RawMessage `json:"after,omitempty"`
+	Before       json.RawMessage `json:"before,omitempty"`
+	CreatedAt    string          `json:"created_at"`
 }
 
 func toAuditLogResponse(e *service.AuditLogEntry) auditLogResponse {
@@ -46,8 +47,8 @@ func toAuditLogResponse(e *service.AuditLogEntry) auditLogResponse {
 		Action:       e.Action,
 		ResourceType: e.ResourceType,
 		ResourceID:   e.ResourceID,
-		After:        []byte(e.After),
-		Before:       []byte(e.Before),
+		After:        json.RawMessage(e.After),
+		Before:       json.RawMessage(e.Before),
 		CreatedAt:    e.CreatedAt.Format(time.RFC3339),
 	}
 }
