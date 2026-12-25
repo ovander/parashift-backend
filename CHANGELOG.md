@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-25
+
+Fix release. **Upgrading from v4.0.1:** no migration, no env change; deploy as usual.
+
 ### Fixed
 
 - "Resend invite" for an employee already in Socrate no longer fails with a 500: it returns a
