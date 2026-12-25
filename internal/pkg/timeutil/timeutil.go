@@ -1,6 +1,8 @@
-// Package timeutil computes day and week boundaries in a store's timezone (ARC-4).
-// Using the store's *time.Location — instead of UTC or time.Truncate(24h) — keeps
-// "today" and week starts on the correct civil day across DST and non-UTC offsets.
+// Package timeutil turns an instant into a calendar date in a store's timezone.
+//
+// Parashift keeps calendar dates (shift dates, week starts, ?week_of=) as
+// midnight UTC and stores them in DATE columns. A date has no timezone: never
+// convert one. Only an instant, such as time.Now(), needs the store's zone.
 package timeutil
 
 import "time"
@@ -8,30 +10,15 @@ import "time"
 // Location resolves an IANA timezone name to a *time.Location, falling back to
 // UTC when tz is empty or unknown (never returns nil).
 func Location(tz string) *time.Location {
-	if tz == "" {
-		return time.UTC
-	}
-	loc, err := time.LoadLocation(tz)
+	loc, err := time.LoadLocation(tz) // "" is UTC
 	if err != nil {
 		return time.UTC
 	}
 	return loc
 }
 
-// StartOfDay returns midnight at the start of t's civil day in loc. Unlike
-// t.Truncate(24*time.Hour) (which rounds to a 24h boundary from the UTC epoch),
-// this lands on the right local day near midnight and across DST.
-func StartOfDay(t time.Time, loc *time.Location) time.Time {
-	ct := t.In(loc)
-	return time.Date(ct.Year(), ct.Month(), ct.Day(), 0, 0, 0, 0, loc)
-}
-
-// StartOfWeek returns 00:00 local on the Monday of t's ISO week in loc.
-func StartOfWeek(t time.Time, loc *time.Location) time.Time {
-	d := StartOfDay(t, loc)
-	wd := int(d.Weekday())
-	if wd == 0 {
-		wd = 7 // Sunday → 7 so Monday is day 1
-	}
-	return d.AddDate(0, 0, -(wd - 1))
+// Today returns the calendar date at instant now in loc, as midnight UTC.
+func Today(now time.Time, loc *time.Location) time.Time {
+	y, m, d := now.In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }

@@ -278,7 +278,6 @@ func (s *ScheduleService) newAssignmentService() *assignmentService {
 		assignRepo: s.assignRepo,
 		empRepo:    s.empRepo,
 		leaveRepo:  s.leaveRepo,
-		storeRepo:  s.storeRepo,
 		ruleEngine: s.ruleEngine,
 		holidaySvc: s.holidaySvc,
 		emitter:    s.emitter,

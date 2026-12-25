@@ -11,6 +11,7 @@ import (
 	"github.com/ovander/parashift/internal/model"
 	"github.com/ovander/parashift/internal/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestE2E_Schedule_GetSchedule verifies that a manager can retrieve the store
@@ -169,8 +170,8 @@ func TestE2E_Schedule_CreateAssignment(t *testing.T) {
 	client := newClient(ts, storeID, uuid.New(), mgrSub, "manager")
 
 	body := dto.CreateAssignmentRequest{
-		ShiftID: shift.ID,
-		EmployeeID:      emp.ID,
+		ShiftID:    shift.ID,
+		EmployeeID: emp.ID,
 	}
 
 	resp := client.do(t, http.MethodPost, "/stores/"+storeID.String()+"/assignments", body)
@@ -366,6 +367,33 @@ func TestE2E_Schedule_ResetWeek(t *testing.T) {
 	// (which is a Monday). from should be 2026-03-30 00:00 UTC and to 2026-04-05 00:00 UTC.
 	assert.Equal(t, "2026-03-30", deletedFrom.UTC().Format("2006-01-02"))
 	assert.Equal(t, "2026-04-05", deletedTo.UTC().Format("2006-01-02"))
+}
+
+// Regression: week_of is a calendar date, so the reset must cover the same
+// Monday to Sunday whatever the store's timezone. Converting it to the store's
+// zone moved the window one day back for every store west of UTC.
+func TestE2E_Schedule_ResetWeek_SameDatesInEveryTimezone(t *testing.T) {
+	for _, tz := range []string{"UTC", "Europe/Brussels", "America/Martinique", "America/Los_Angeles", "Pacific/Auckland"} {
+		storeID := uuid.New()
+		mocks := emptyMocks()
+		withManagerEmp(mocks, storeID, "sub-mgr")
+		mocks.store.GetByIDFn = func(context.Context, uuid.UUID) (*model.Store, error) {
+			return &model.Store{Timezone: tz}, nil
+		}
+		var from, to time.Time
+		mocks.assign.DeleteByDateRangeFn = func(_ context.Context, _ uuid.UUID, f, u time.Time) (int64, error) {
+			from, to = f, u
+			return 0, nil
+		}
+		ts := newTestServer(t, mocks)
+		resp := newClient(ts, storeID, uuid.New(), "sub-mgr", "manager").
+			do(t, http.MethodDelete, "/stores/"+storeID.String()+"/assignments?week_of=2026-03-30", nil)
+		drain(resp)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode, tz)
+		assert.Equal(t, "2026-03-30", from.Format("2006-01-02"), tz)
+		assert.Equal(t, "2026-04-05", to.Format("2006-01-02"), tz)
+	}
 }
 
 // TestE2E_Schedule_ResetWeek_MissingWeekOf verifies that omitting the week_of
