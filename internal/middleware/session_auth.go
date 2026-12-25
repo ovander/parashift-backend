@@ -105,3 +105,29 @@ func (r refreshOrEnd) RefreshToken(ctx context.Context, refreshToken string) (*s
 	}
 	return r.TokenRefresher.RefreshToken(ctx, refreshToken)
 }
+
+// EndRevokedSessions wraps the session store so that a session started before
+// its user's sessions were revoked no longer exists. Checking the access token
+// alone is not enough: the session holds a refresh token, and the next refresh
+// would bring a token newer than the revocation. Every reader (this
+// middleware, /bff/session, /bff/logout) goes through the store.
+func EndRevokedSessions(store bff.SessionStore, revoked func(sub string, startedAt time.Time) bool) bff.SessionStore {
+	return revocableStore{store, revoked}
+}
+
+type revocableStore struct {
+	bff.SessionStore
+	revoked func(sub string, startedAt time.Time) bool
+}
+
+func (r revocableStore) Get(id string) (*bff.Session, bool) {
+	s, ok := r.SessionStore.Get(id)
+	if !ok {
+		return nil, false
+	}
+	if snap := s.Snapshot(); r.revoked(snap.User.Sub, snap.Created) {
+		r.Delete(id)
+		return nil, false
+	}
+	return s, true
+}

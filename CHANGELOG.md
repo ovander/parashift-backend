@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
+  `GET /public-holidays`, `PATCH /me/locale` and `POST /me/sessions/revoke` answered 401 to a user
+  with no store, which is every platform admin.
+- "Reset week" deletes Monday to Sunday for every store. The timezone change of ARC-4 moved the
+  window one day back for stores west of UTC. Publishing shift templates now stops with an error
+  when the store cannot be read, instead of guessing its timezone and A/B weeks.
+- Revoking a user's sessions now signs them out everywhere. Since the BFF, a revoked session came
+  back at its next token refresh. Signing in again within the same second as the revocation works.
+- Approving a leave, or accepting a swap, now succeeds or fails as a whole. An approved leave could
+  leave the employee on a shift, and a swap that a rule blocked, or that failed, stayed "accepted".
+  When someone else changed an assignment meanwhile, the answer is 409 and nothing is saved.
+
 ## [4.0.2] - 2026-12-25
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's

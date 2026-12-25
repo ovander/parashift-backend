@@ -155,7 +155,7 @@ func newTestServer(t *testing.T, mocks *testMocks) *httptest.Server {
 	)
 	availSvc := service.NewAvailabilityService(mocks.avail, mocks.emp, emitter, logger.WithField("svc", "avail"))
 	leaveSvc := service.NewLeaveService(mocks.leave, mocks.emp, mocks.assign, mocks.shift, emitter, logger.WithField("svc", "leave"))
-	swapSvc := service.NewSwapService(mocks.swap, mocks.shift, mocks.assign, mocks.emp, nil, emitter, logger.WithField("svc", "swap"))
+	swapSvc := service.NewSwapService(mocks.swap, mocks.shift, mocks.assign, mocks.emp, emitter, logger.WithField("svc", "swap"))
 	adminSvc := service.NewAdminService(mocks.auditLog, nil, logger.WithField("svc", "admin"))
 	ruleSvc := service.NewRuleService(mocks.rule, logger.WithField("svc", "rule"))
 	shiftSlotSvc := service.NewShiftSlotService(mocks.slot, mocks.shift, mocks.store, logger.WithField("svc", "shift_slot"))
