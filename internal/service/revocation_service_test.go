@@ -55,16 +55,22 @@ func TestRevocation_RejectsTokenIssuedBeforeFloor(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// A token exactly at the floor is rejected (fail closed on the boundary).
-func TestRevocation_RejectsTokenAtFloorBoundary(t *testing.T) {
-	floor := time.Now()
-	repo := &testutil.MockTokenRevocationRepo{
+// iat has whole seconds. A sign-in in the same second as the revocation must
+// work; the token of the second before must not. The session check is exact.
+func TestRevocation_BoundaryIsTheSecondOfTheFloor(t *testing.T) {
+	floor := time.Date(2026, 12, 25, 10, 0, 5, 800_000_000, time.UTC)
+	svc := newRevSvc(&testutil.MockTokenRevocationRepo{
 		GetBySubFn: func(_ context.Context, sub string) (*model.TokenRevocation, error) {
 			return &model.TokenRevocation{Sub: sub, RevokedAfter: floor}, nil
 		},
-	}
-	err := newRevSvc(repo).CheckToken(context.Background(), claimsFor("user-1", floor))
-	assert.Error(t, err)
+	})
+	ctx := context.Background()
+	assert.NoError(t, svc.CheckToken(ctx, claimsFor("user-1", floor.Add(100*time.Millisecond))))
+	assert.Error(t, svc.CheckToken(ctx, claimsFor("user-1", floor.Add(-time.Second))))
+
+	assert.True(t, svc.SessionRevoked("user-1", floor.Add(-time.Millisecond)))
+	assert.True(t, svc.SessionRevoked("user-1", floor))
+	assert.False(t, svc.SessionRevoked("user-1", floor.Add(time.Millisecond)))
 }
 
 // Missing iat while a floor exists → fail closed.
@@ -93,6 +99,7 @@ func TestRevocation_FailsOpenOnRepoError(t *testing.T) {
 		},
 	}
 	assert.NoError(t, newRevSvc(repo).CheckToken(context.Background(), claimsFor("user-1", time.Now())))
+	assert.False(t, newRevSvc(repo).SessionRevoked("user-1", time.Now()))
 }
 
 // RevokeSessions writes a floor and takes effect immediately on this instance,
@@ -114,8 +121,8 @@ func TestRevocation_RevokeSessionsTakesEffectImmediately(t *testing.T) {
 	svc := newRevSvc(repo)
 	ctx := context.Background()
 
-	// A token issued "now" is valid before the revoke.
-	tok := time.Now()
+	// A token issued a moment ago is valid before the revoke.
+	tok := time.Now().Add(-2 * time.Second)
 	require.NoError(t, svc.CheckToken(ctx, claimsFor("user-1", tok)))
 
 	require.NoError(t, svc.RevokeSessions(ctx, "user-1"))

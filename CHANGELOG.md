@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - "Reset week" deletes Monday to Sunday for every store. The timezone change of ARC-4 moved the
   window one day back for stores west of UTC. Publishing shift templates now stops with an error
   when the store cannot be read, instead of guessing its timezone and A/B weeks.
+- Revoking a user's sessions now signs them out everywhere. Since the BFF, a revoked session came
+  back at its next token refresh. Signing in again within the same second as the revocation works.
 
 ## [4.0.2] - 2026-12-25
 
