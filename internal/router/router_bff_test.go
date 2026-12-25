@@ -661,6 +661,11 @@ func TestBFF_RevokeEndsEverySession(t *testing.T) {
 		assert.False(t, kept, "the session and its refresh token are gone")
 	}
 
+	// A request that was already running puts its session back when it ends; the
+	// next request finds it revoked all the same.
+	e.store.Put(s)
+	assert.Equal(t, http.StatusUnauthorized, e.api(phone, ""))
+
 	// Signing in again works, and another user is not affected.
 	e.now.Store(time.Now().UnixNano())
 	assert.Equal(t, http.StatusNoContent, e.api(e.signIn(), ""))

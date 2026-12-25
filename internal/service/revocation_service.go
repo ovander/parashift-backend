@@ -77,7 +77,9 @@ func (s *RevocationService) CheckToken(ctx context.Context, claims *jwtauth.Socr
 		return apierror.Unauthorized("token revoked").WithKey("errors.tokenRevoked")
 	}
 	// iat has whole seconds, so compare whole seconds: a sign-in in the same
-	// second as the revocation must work. SessionRevoked is the exact check.
+	// second as the revocation must work. A token of that second from before the
+	// revocation passes here, but the session it lives in does not:
+	// SessionRevoked is exact, and production accepts sessions only.
 	if claims.IssuedAt.Before(entry.revokedAfter.Truncate(time.Second)) {
 		return apierror.Unauthorized("token revoked").WithKey("errors.tokenRevoked")
 	}
@@ -110,9 +112,7 @@ func (s *RevocationService) RevokeSessions(ctx context.Context, sub string) erro
 	if err := s.repo.Upsert(ctx, sub, at); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.cache[sub] = revEntry{revokedAfter: at, found: true, expiry: at.Add(s.ttl)}
-	s.mu.Unlock()
+	s.remember(sub, revEntry{revokedAfter: at, found: true, expiry: at.Add(s.ttl)})
 	s.logger.WithField("sub", sub).Info("revoked all active sessions for subject")
 	return nil
 }
@@ -139,8 +139,17 @@ func (s *RevocationService) floor(ctx context.Context, sub string) (revEntry, er
 		e.revokedAfter = rec.RevokedAfter
 	}
 
+	return s.remember(sub, e), nil
+}
+
+// remember caches e and returns it. A floor only ever rises, so a lookup that
+// began before a revocation cannot lower the one cached since.
+func (s *RevocationService) remember(sub string, e revEntry) revEntry {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.cache[sub]; old.found && old.revokedAfter.After(e.revokedAfter) {
+		e.found, e.revokedAfter = true, old.revokedAfter
+	}
 	s.cache[sub] = e
-	s.mu.Unlock()
-	return e, nil
+	return e
 }

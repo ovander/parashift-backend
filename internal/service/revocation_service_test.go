@@ -149,3 +149,18 @@ func TestRevocation_CachesFloorLookups(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "lookups should be cached within the TTL")
 }
+
+// A floor lookup that started before a revocation and ends after it must not
+// put the old "never revoked" answer back in the cache.
+func TestRevocation_SlowLookupDoesNotUndoARevocation(t *testing.T) {
+	var svc *RevocationService
+	started := time.Now()
+	svc = newRevSvc(&testutil.MockTokenRevocationRepo{
+		GetBySubFn: func(ctx context.Context, sub string) (*model.TokenRevocation, error) {
+			require.NoError(t, svc.RevokeSessions(ctx, sub)) // lands while the lookup runs
+			return nil, nil
+		},
+	})
+	assert.True(t, svc.SessionRevoked("user-1", started), "the lookup in flight sees the revocation")
+	assert.True(t, svc.SessionRevoked("user-1", started), "and so does the cache")
+}
