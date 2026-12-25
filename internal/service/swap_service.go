@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,29 +13,27 @@ import (
 	"github.com/ovander/parashift/internal/model"
 	"github.com/ovander/parashift/internal/repo"
 	"github.com/sirupsen/logrus"
-	"gorm.io/gorm"
 )
 
 // SwapService handles shift swap requests between employees.
 type SwapService struct {
-	repo        repo.SwapRequestRepository
-	shiftRepo   repo.ShiftInstanceRepository
-	assignRepo  repo.ShiftAssignmentRepository
-	empRepo     repo.EmployeeRepository
-	db          *gorm.DB // used for transactional performSwap
-	ruleEngine  *RuleEngine // optional — nil disables rule evaluation
-	emitter     *event.Emitter
-	logger      *logrus.Entry
+	repo       repo.SwapRequestRepository
+	shiftRepo  repo.ShiftInstanceRepository
+	assignRepo repo.ShiftAssignmentRepository
+	empRepo    repo.EmployeeRepository
+	txRunner   TxRunner    // nil in tests: writes run without a transaction
+	ruleEngine *RuleEngine // optional — nil disables rule evaluation
+	emitter    *event.Emitter
+	logger     *logrus.Entry
 }
 
 // NewSwapService creates a new SwapService.
-func NewSwapService(repo repo.SwapRequestRepository, shiftRepo repo.ShiftInstanceRepository, assignRepo repo.ShiftAssignmentRepository, empRepo repo.EmployeeRepository, db *gorm.DB, emitter *event.Emitter, logger *logrus.Entry) *SwapService {
+func NewSwapService(repo repo.SwapRequestRepository, shiftRepo repo.ShiftInstanceRepository, assignRepo repo.ShiftAssignmentRepository, empRepo repo.EmployeeRepository, emitter *event.Emitter, logger *logrus.Entry) *SwapService {
 	return &SwapService{
 		repo:       repo,
 		shiftRepo:  shiftRepo,
 		assignRepo: assignRepo,
 		empRepo:    empRepo,
-		db:         db,
 		emitter:    emitter,
 		logger:     logger,
 	}
@@ -43,6 +42,12 @@ func NewSwapService(repo repo.SwapRequestRepository, shiftRepo repo.ShiftInstanc
 // WithRuleEngine attaches a RuleEngine to the service (called during wiring in service_bundle).
 func (s *SwapService) WithRuleEngine(re *RuleEngine) *SwapService {
 	s.ruleEngine = re
+	return s
+}
+
+// WithTxRunner makes an accepted swap and its assignment changes one transaction.
+func (s *SwapService) WithTxRunner(r TxRunner) *SwapService {
+	s.txRunner = r
 	return s
 }
 
@@ -139,25 +144,51 @@ func (s *SwapService) ReviewSwapRequest(ctx context.Context, tenantID, id uuid.U
 	swapRequest.ReviewedBy = &reviewedBy
 	swapRequest.UpdatedAt = now
 
-	if err := s.repo.Update(ctx, swapRequest); err != nil {
-		logger.WithError(err).Error("failed to update swap request")
-		return nil, optimisticErr(err, apierror.Internal("failed to update swap request").WithKey("errors.unknown"))
-	}
-
-	// If accepted, run rule engine validation before performing the swap.
+	// Work out an accepted swap before writing anything: one the rules block, or
+	// whose assignments are gone, must stay pending.
+	var moved []*model.ShiftAssignment
 	if req.Status == model.SwapStatusAccepted {
 		if s.ruleEngine != nil {
 			if err := s.validateSwapRules(ctx, tenantID, swapRequest); err != nil {
 				return nil, err
 			}
 		}
-		if err := s.performSwap(ctx, tenantID, swapRequest); err != nil {
-			logger.WithError(err).Error("failed to perform swap")
+		moved, err = s.planSwap(ctx, tenantID, swapRequest)
+		if err != nil {
+			var appErr *apierror.AppError
+			if errors.As(err, &appErr) {
+				return nil, appErr
+			}
+			logger.WithError(err).Error("failed to plan swap")
 			return nil, apierror.Internal("failed to perform swap").WithKey("errors.unknown")
 		}
 	}
 
-	// Publish event
+	base := &repo.RepoBundle{SwapRequest: s.repo, ShiftAssignment: s.assignRepo}
+	if err := runInTx(ctx, s.txRunner, base, func(tx *repo.RepoBundle) error {
+		if err := tx.SwapRequest.Update(ctx, swapRequest); err != nil {
+			return err
+		}
+		for _, a := range moved {
+			if err := tx.ShiftAssignment.Update(ctx, a); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		logger.WithError(err).Error("failed to review swap request")
+		return nil, optimisticErr(err, apierror.Internal("failed to update swap request").WithKey("errors.unknown"))
+	}
+
+	// Events go out after the commit.
+	for _, a := range moved {
+		s.emitter.Publish(event.Event{
+			Type:     event.TypeAssignmentUpdated,
+			TenantID: tenantID,
+			UserID:   ctxutil.GetUserID(ctx),
+			Payload:  a,
+		})
+	}
 	s.emitter.Publish(event.Event{
 		Type:     event.TypeSwapUpdated,
 		TenantID: tenantID,
@@ -272,12 +303,13 @@ func (s *SwapService) validateSwapRules(ctx context.Context, tenantID uuid.UUID,
 	return nil
 }
 
-// performSwap exchanges assignments between two employees within a single DB transaction.
-func (s *SwapService) performSwap(ctx context.Context, tenantID uuid.UUID, swapRequest *model.SwapRequest) error {
-	// Resolve all assignments before the transaction so reads don't hold locks.
+// planSwap returns the assignments an accepted swap changes, already modified and
+// not yet saved. The caller saves them with the swap in one transaction; their
+// version makes it fail if someone changed them in between.
+func (s *SwapService) planSwap(ctx context.Context, tenantID uuid.UUID, swapRequest *model.SwapRequest) ([]*model.ShiftAssignment, error) {
 	assignments, err := s.assignRepo.ListByShift(ctx, tenantID, swapRequest.ShiftInstanceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var requesterAssignment *model.ShiftAssignment
@@ -289,14 +321,10 @@ func (s *SwapService) performSwap(ctx context.Context, tenantID uuid.UUID, swapR
 	}
 
 	if requesterAssignment == nil {
-		return apierror.Conflict("requester assignment not found").WithKey("errors.conflict")
+		return nil, apierror.Conflict("requester assignment not found").WithKey("errors.conflict")
 	}
 
-	// Collect all updates to apply atomically.
-	type update struct {
-		assignment *model.ShiftAssignment
-	}
-	var updates []update
+	var updates []*model.ShiftAssignment
 
 	now := time.Now()
 
@@ -304,7 +332,7 @@ func (s *SwapService) performSwap(ctx context.Context, tenantID uuid.UUID, swapR
 		// Full shift-for-shift swap between two employees.
 		targetAssignments, err := s.assignRepo.ListByShift(ctx, tenantID, *swapRequest.TargetShiftID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		var targetAssignment *model.ShiftAssignment
@@ -316,17 +344,23 @@ func (s *SwapService) performSwap(ctx context.Context, tenantID uuid.UUID, swapR
 		}
 
 		if targetAssignment == nil {
-			return apierror.Conflict("target assignment not found").WithKey("errors.conflict")
+			return nil, apierror.Conflict("target assignment not found").WithKey("errors.conflict")
 		}
 
 		// Load the new shifts to refresh the denormalized time fields.
 		targetShift, err := s.shiftRepo.GetByID(ctx, tenantID, *swapRequest.TargetShiftID)
-		if err != nil || targetShift == nil {
-			return apierror.Conflict("target shift not found").WithKey("errors.conflict")
+		if err != nil {
+			return nil, err
+		}
+		if targetShift == nil {
+			return nil, apierror.Conflict("target shift not found").WithKey("errors.conflict")
 		}
 		originalShift, err := s.shiftRepo.GetByID(ctx, tenantID, swapRequest.ShiftInstanceID)
-		if err != nil || originalShift == nil {
-			return apierror.Conflict("original shift not found").WithKey("errors.conflict")
+		if err != nil {
+			return nil, err
+		}
+		if originalShift == nil {
+			return nil, apierror.Conflict("original shift not found").WithKey("errors.conflict")
 		}
 
 		requesterAssignment.ShiftInstanceID = *swapRequest.TargetShiftID
@@ -341,63 +375,31 @@ func (s *SwapService) performSwap(ctx context.Context, tenantID uuid.UUID, swapR
 		targetAssignment.ShiftEndTime = originalShift.EndTime
 		targetAssignment.UpdatedAt = now
 
-		updates = append(updates, update{requesterAssignment}, update{targetAssignment})
+		updates = append(updates, requesterAssignment, targetAssignment)
 
 	} else if swapRequest.TargetEmployeeID != nil {
 		// Reassign shift to a different employee (open-slot handover).
 		// Shift itself doesn't change — denormalized time fields stay valid.
 		requesterAssignment.EmployeeID = *swapRequest.TargetEmployeeID
 		requesterAssignment.UpdatedAt = now
-		updates = append(updates, update{requesterAssignment})
+		updates = append(updates, requesterAssignment)
 
 	} else if swapRequest.TargetShiftID != nil {
 		// Move requester to a different shift — refresh the denormalized fields.
 		newShift, err := s.shiftRepo.GetByID(ctx, tenantID, *swapRequest.TargetShiftID)
-		if err != nil || newShift == nil {
-			return apierror.Conflict("target shift not found").WithKey("errors.conflict")
+		if err != nil {
+			return nil, err
+		}
+		if newShift == nil {
+			return nil, apierror.Conflict("target shift not found").WithKey("errors.conflict")
 		}
 		requesterAssignment.ShiftInstanceID = *swapRequest.TargetShiftID
 		requesterAssignment.ShiftDate = newShift.Date
 		requesterAssignment.ShiftStartTime = newShift.StartTime
 		requesterAssignment.ShiftEndTime = newShift.EndTime
 		requesterAssignment.UpdatedAt = now
-		updates = append(updates, update{requesterAssignment})
+		updates = append(updates, requesterAssignment)
 	}
 
-	if len(updates) == 0 {
-		return nil
-	}
-
-	// Execute all assignment updates inside a single DB transaction.
-	if s.db != nil {
-		if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			for _, u := range updates {
-				if err := tx.Save(u.assignment).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-	} else {
-		// Fallback for tests where db is nil — use repo (no transaction guarantee).
-		for _, u := range updates {
-			if err := s.assignRepo.Update(ctx, u.assignment); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Publish events after the transaction commits.
-	for _, u := range updates {
-		s.emitter.Publish(event.Event{
-			Type:     event.TypeAssignmentUpdated,
-			TenantID: tenantID,
-			UserID:   ctxutil.GetUserID(ctx),
-			Payload:  u.assignment,
-		})
-	}
-
-	return nil
+	return updates, nil
 }

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/ovander/parashift/internal/handler"
 	"github.com/ovander/parashift/internal/middleware"
 	"github.com/ovander/parashift/internal/service"
+	"github.com/ovander/parashift/internal/testutil"
 )
 
 // End-to-end tests of the Backend-for-Frontend through the production router,
@@ -146,6 +148,7 @@ type bffEnv struct {
 	soc   *fakeSocrate
 	store *bff.MemoryStore
 	seen  *apiSeen
+	rev   *service.RevocationService
 	now   atomic.Int64 // unix nanos; the handler's clock
 	ip    atomic.Int32 // a fresh browser address per request, so the rate limiter never trips
 }
@@ -161,8 +164,9 @@ func newBFFEnv(t *testing.T) *bffEnv {
 	le := logrus.NewEntry(lg)
 
 	e.store = bff.NewMemoryStore(30*time.Minute, 8*time.Hour)
+	e.rev = service.NewRevocationService(&testutil.MockTokenRevocationRepo{}, le)
 	gw := &bff.Gateway{
-		Store:     e.store,
+		Store:     middleware.EndRevokedSessions(e.store, e.rev.SessionRevoked),
 		Cookie:    bff.CookieConfig{Name: "parashift_session", Secure: true, MaxAge: int((8 * time.Hour).Seconds())},
 		Refresher: middleware.EndWithoutRefreshToken(sc),
 	}
@@ -634,4 +638,36 @@ func TestBFF_RefreshOnTheAPIIsAttributedAndRotated(t *testing.T) {
 	s.SetTokens(&socrate.TokenSet{AccessToken: "at-2", RefreshToken: "rt-2", ExpiresIn: 5}, time.Now())
 	assert.Equal(t, http.StatusUnauthorized, e.api(c, ""))
 	assert.False(t, e.session(c).Authenticated)
+}
+
+// TestBFF_RevokeEndsEverySession: revoking a user's sessions signs out each of
+// their browsers for good, even one whose access token is due for a refresh.
+// Before, the refresh minted a token newer than the revocation, so the session
+// came back to life by itself.
+func TestBFF_RevokeEndsEverySession(t *testing.T) {
+	e := newBFFEnv(t)
+	laptop, phone := e.signIn(), e.signIn()
+	require.Equal(t, http.StatusNoContent, e.api(laptop, ""))
+	s, ok := e.store.Get(phone.Value)
+	require.True(t, ok)
+	s.SetTokens(&socrate.TokenSet{AccessToken: "at-2", RefreshToken: "rt-2", ExpiresIn: 5}, time.Now()) // due for a refresh
+
+	require.NoError(t, e.rev.RevokeSessions(context.Background(), "42"))
+
+	assert.False(t, e.session(phone).Authenticated, "the web app must be told to sign in again")
+	for _, c := range []*http.Cookie{laptop, phone} {
+		assert.Equal(t, http.StatusUnauthorized, e.api(c, ""))
+		_, kept := e.store.Get(c.Value)
+		assert.False(t, kept, "the session and its refresh token are gone")
+	}
+
+	// A request that was already running puts its session back when it ends; the
+	// next request finds it revoked all the same.
+	e.store.Put(s)
+	assert.Equal(t, http.StatusUnauthorized, e.api(phone, ""))
+
+	// Signing in again works, and another user is not affected.
+	e.now.Store(time.Now().UnixNano())
+	assert.Equal(t, http.StatusNoContent, e.api(e.signIn(), ""))
+	assert.False(t, e.rev.SessionRevoked("43", time.Now().Add(-time.Hour)))
 }

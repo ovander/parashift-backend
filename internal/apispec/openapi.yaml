@@ -1,280 +1,3633 @@
 openapi: 3.0.3
 info:
   title: Parashift API
-  version: "4.1.0"
-  description: >
-    Shift-planning API for pharmacies (multi-tenant: one store = one tenant).
+  version: v1
+  description: |
+    Shift planning for pharmacies. One store is one tenant: the store comes from the signed-in
+    user, never from the request.
 
-    Authentication is Backend-for-Frontend (BFF): the browser signs in via `/bff`
-    and holds only the `__Host-` session cookie plus a CSRF token; no endpoint
-    ever returns a bearer token. Every `/api/v1` route needs the session cookie,
-    and unsafe methods (POST/PUT/PATCH/DELETE) also need the `X-CSRF-Token` header.
+    **Signing in.** The browser goes to `/bff/login` and comes back with an HttpOnly session
+    cookie. No route ever returns a token. Every `/api/v1` route needs the session; POST, PUT,
+    PATCH and DELETE also need the `X-CSRF-Token` header, whose value is in `GET /bff/session`.
 
-    This document is maintained by hand and validated in CI
-    (`internal/apispec`). It describes the route surface, auth and pagination
-    contract; large request/response bodies are summarised as generic objects.
+    **Platform admins** have no store. They use `/api/v1/admin`, and the `/me`, `/options` and
+    `/public-holidays` routes that need none.
+
+    Maintained by hand. Tests fail when it differs from the routes, the Go types or the
+    responses of the end-to-end suite: see `internal/apispec/apispec.go`.
 servers:
   - url: /
-    description: Same-origin (the SPA calls the API under its own origin)
-tags:
-  - name: Auth (BFF)
-  - name: Health
-  - name: Self
-  - name: Stores
-  - name: Employees
-  - name: Schedule
-  - name: Leave & swaps
-  - name: Admin
-
-components:
-  securitySchemes:
-    sessionCookie:
-      type: apiKey
-      in: cookie
-      name: __Host-parashift_session
-      description: HttpOnly BFF session cookie set by `/bff/callback`.
-    csrfToken:
-      type: apiKey
-      in: header
-      name: X-CSRF-Token
-      description: Required on POST/PUT/PATCH/DELETE under `/api/v1`.
-  parameters:
-    page:
-      name: page
-      in: query
-      schema: { type: integer, minimum: 1, default: 1 }
-      description: 1-based page number.
-    perPage:
-      name: per_page
-      in: query
-      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
-      description: Page size; clamped to 100.
-    storeId:
-      name: storeId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-  schemas:
-    Error:
-      type: object
-      properties:
-        error: { type: string }
-        key: { type: string, description: "i18n key (e.g. errors.conflict)" }
-      required: [error]
-    Paged:
-      type: object
-      properties:
-        data: { type: array, items: {} }
-        page: { type: integer }
-        perPage: { type: integer }
-        totalItems: { type: integer, format: int64 }
-    Object:
-      type: object
-      additionalProperties: true
-  responses:
-    Unauthorized:
-      description: Missing/invalid session or CSRF token.
-      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
-    Forbidden:
-      description: Authenticated but not permitted.
-      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
-    NotFound:
-      description: Resource not found.
-      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
-    Conflict:
-      description: Conflict (e.g. optimistic-lock or scheduling conflict).
-      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
-
+    description: The web app's own origin
 security:
-  - sessionCookie: []
-
+  - session: []
+tags:
+  - {name: Health}
+  - {name: Sign-in}
+  - {name: Me}
+  - {name: Reference data}
+  - {name: Stores}
+  - {name: Employees}
+  - {name: Schedule}
+  - {name: Shift templates}
+  - {name: Coverage}
+  - {name: Leave and swaps}
+  - {name: Rules}
+  - {name: Plans}
+  - {name: Qualifications}
+  - {name: AI}
+  - {name: Manager}
+  - {name: Admin}
 paths:
-  /healthz:
-    get:
-      tags: [Health]
-      summary: Liveness probe
-      security: []
-      responses: { "200": { description: OK } }
-  /readyz:
-    get:
-      tags: [Health]
-      summary: Readiness probe (checks the database)
-      security: []
-      responses:
-        "200": { description: Ready }
-        "503": { description: Not ready }
   /api/version:
     get:
       tags: [Health]
       summary: Build version
       security: []
-      responses: { "200": { description: Version info } }
-
-  /bff/login:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Version'}}
+  /healthz:
     get:
-      tags: [Auth (BFF)]
-      summary: Begin sign-in (redirects to Socrate with PKCE)
+      tags: [Health]
+      summary: Liveness probe
       security: []
-      parameters:
-        - { name: return_to, in: query, schema: { type: string } }
-      responses: { "302": { description: Redirect to the identity provider } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string}
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe; 503 when the database is unreachable
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks]
+                properties:
+                  status: {type: string}
+                  checks:
+                    type: object
+                    additionalProperties: {type: string}
+        '503':
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks]
+                properties:
+                  status: {type: string}
+                  checks:
+                    type: object
+                    additionalProperties: {type: string}
   /bff/callback:
     get:
-      tags: [Auth (BFF)]
-      summary: OAuth callback; sets the session cookie
+      tags: [Sign-in]
+      summary: 'OAuth callback: sets the session cookie and redirects to the web app'
       security: []
-      responses: { "302": { description: Redirect back to the app } }
-  /bff/session:
-    get:
-      tags: [Auth (BFF)]
-      summary: Current session (never returns a token)
-      security: []
+      parameters:
+        - {$ref: '#/components/parameters/code'}
+        - {$ref: '#/components/parameters/state'}
       responses:
-        "200":
-          description: "{ authenticated, user, csrf }"
-          content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+        '302':
+          description: Redirect
+          headers:
+            Location:
+              schema: {type: string}
+  /bff/login:
+    get:
+      tags: [Sign-in]
+      summary: 'Start a sign-in: redirects to Socrate, then back to return_to'
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/returnTo'}
+      responses:
+        '302':
+          description: Redirect
+          headers:
+            Location:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /bff/logout:
     post:
-      tags: [Auth (BFF)]
-      summary: Revoke the refresh token and clear the session
-      security: [{ sessionCookie: [], csrfToken: [] }]
-      responses: { "204": { description: Logged out } }
-
+      tags: [Sign-in]
+      summary: End the session and revoke its refresh token
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        default: {$ref: '#/components/responses/Error'}
+  /bff/session:
+    get:
+      tags: [Sign-in]
+      summary: Current session and its CSRF token; never an OAuth token
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Session'}}
+  /api/v1/claim/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [Me]
+      summary: Link the signed-in account to the employee record of an invite
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/me:
     get:
-      tags: [Self]
-      summary: Current user's profile
+      tags: [Me]
+      summary: The caller's profile; a platform admin has no store
       responses:
-        "200": { description: Profile, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Me'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/me/locale:
+    patch:
+      tags: [Me]
+      summary: Set the caller's language
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateLocaleRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [locale]
+                properties:
+                  locale: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/me/schedule:
     get:
-      tags: [Self]
-      summary: Current user's shifts for a date range
+      tags: [Me]
+      summary: The caller's shifts
       parameters:
-        - { name: from, in: query, required: true, schema: { type: string, format: date } }
-        - { name: to, in: query, required: true, schema: { type: string, format: date } }
-        - { $ref: "#/components/parameters/page" }
-        - { $ref: "#/components/parameters/perPage" }
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
       responses:
-        "200": { description: Paged shifts, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/MyShift'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/me/schedule.ics:
+    get:
+      tags: [Me]
+      summary: The caller's shifts as an iCalendar file
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            text/calendar:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/me/sessions/revoke:
     post:
-      tags: [Self]
-      summary: Revoke all of the caller's own sessions
-      security: [{ sessionCookie: [], csrfToken: [] }]
+      tags: [Me]
+      summary: Sign the caller out of every browser, this one included
+      security:
+        - session: []
+          csrf: []
       responses:
-        "204": { description: Revoked }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/options:
+    get:
+      tags: [Reference data]
+      summary: Values for every selectable list
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Options'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/public-holidays:
+    get:
+      tags: [Reference data]
+      summary: French public holidays of a year
+      parameters:
+        - {$ref: '#/components/parameters/year'}
+        - {$ref: '#/components/parameters/zone'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PublicHoliday'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/stores/me:
     get:
       tags: [Stores]
       summary: The caller's store
       responses:
-        "200": { description: Store, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Store'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
     put:
       tags: [Stores]
       summary: Update the caller's store
-      security: [{ sessionCookie: [], csrfToken: [] }]
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateStoreRequest'}}
       responses:
-        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { $ref: "#/components/responses/Conflict" }
-
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Store'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/exceptions:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Stores]
+      summary: Exceptional openings and closures over a period
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/StoreException'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Stores]
+      summary: Add an exceptional opening or closure
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateStoreExceptionRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/StoreException'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/exceptions/{exceptionId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: exceptionId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    delete:
+      tags: [Stores]
+      summary: Delete an exceptional opening or closure
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/stores/{storeId}/employees:
-    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
     get:
       tags: [Employees]
-      summary: List employees in a store
+      summary: Employees of the store
+      description: Needs `employees:view`.
       parameters:
-        - { $ref: "#/components/parameters/page" }
-        - { $ref: "#/components/parameters/perPage" }
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
       responses:
-        "200": { description: Paged employees, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Employee'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [Employees]
-      summary: Create an employee
-      security: [{ sessionCookie: [], csrfToken: [] }]
+      summary: Create an employee and their invite
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateEmployeeRequest'}}
       responses:
-        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
-
-  /api/v1/stores/{storeId}/schedule:
-    parameters: [{ $ref: "#/components/parameters/storeId" }]
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
     get:
-      tags: [Schedule]
-      summary: Shifts for a store within a date range
-      parameters:
-        - { name: from, in: query, required: true, schema: { type: string, format: date } }
-        - { name: to, in: query, required: true, schema: { type: string, format: date } }
-        - { $ref: "#/components/parameters/page" }
-        - { $ref: "#/components/parameters/perPage" }
+      tags: [Employees]
+      summary: One employee
+      description: Needs `employees:view`.
       responses:
-        "200": { description: Paged shifts, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
-
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Employees]
+      summary: Update an employee
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateEmployeeRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Employees]
+      summary: Delete an employee
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/availability:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's availability on a day
+      parameters:
+        - {$ref: '#/components/parameters/date'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Availability'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Employees]
+      summary: Set the employee's availability on a day
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/SetAvailabilityRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Availability'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/availability/range:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's availability over a period
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Availability'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/leave-requests:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's leave requests
+      description: Needs `leave:manage`.
+      parameters:
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/LeaveRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/qualifications:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's qualifications
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmployeeQualificationList'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Employees]
+      summary: Give the employee a qualification
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AddEmployeeQualificationRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmployeeQualification'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/qualifications/{eqId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: eqId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [Employees]
+      summary: Update one of the employee's qualifications
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateEmployeeQualificationRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmployeeQualification'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Employees]
+      summary: Remove one of the employee's qualifications
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/schedule:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's shifts
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MyShift'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/employees/{employeeId}/week-templates:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Employees]
+      summary: The employee's A/B week templates
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WeekTemplate'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Employees]
+      summary: Replace the employee's A/B week templates
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpsertWeekTemplateRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WeekTemplate'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/stores/{storeId}/assignments:
-    parameters: [{ $ref: "#/components/parameters/storeId" }]
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Schedule]
+      summary: All assignments of a week
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/weekOf'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Assignment'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [Schedule]
-      summary: Assign an employee to a shift (runs scheduling rules)
-      security: [{ sessionCookie: [], csrfToken: [] }]
+      summary: Assign an employee; violations lists the rules that only warn, a blocking rule answers
+        409
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateAssignmentRequest'}}
       responses:
-        "201": { description: Assignment + advisory rule violations, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { $ref: "#/components/responses/Conflict" }
-
-  /api/v1/stores/{storeId}/leave-requests:
-    parameters: [{ $ref: "#/components/parameters/storeId" }]
-    get:
-      tags: [Leave & swaps]
-      summary: List leave requests
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Assignment'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Schedule]
+      summary: Delete every assignment from week_of, a Monday, to the Sunday after
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
       parameters:
-        - { $ref: "#/components/parameters/page" }
-        - { $ref: "#/components/parameters/perPage" }
+        - {$ref: '#/components/parameters/weekOf'}
       responses:
-        "200": { description: Paged leave requests, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, week_start]
+                properties:
+                  deleted: {type: integer}
+                  week_start: {type: string, format: date}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/assignments/{assignmentId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: assignmentId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    delete:
+      tags: [Schedule]
+      summary: Remove an assignment
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/schedule:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Schedule]
+      summary: Shifts over a period, a page at a time
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/ScheduledShift'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/schedule/publish:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
     post:
-      tags: [Leave & swaps]
-      summary: Create a leave request
-      security: [{ sessionCookie: [], csrfToken: [] }]
+      tags: [Schedule]
+      summary: Publish the shifts of a period to employees
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } }
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to]
+              properties:
+                from: {type: string, format: date}
+                to: {type: string, format: date}
       responses:
-        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Object" } } } }
-
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shifts_published]
+                properties:
+                  shifts_published: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/shifts:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Schedule]
+      summary: All shifts of a week
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/weekOf'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Shift'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Schedule]
+      summary: Create a shift
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateShiftRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScheduledShift'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/shifts/generate:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Schedule]
+      summary: Generate shifts from the A/B templates over a period
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date_from, date_to]
+              properties:
+                date_from: {type: string, format: date}
+                date_to: {type: string, format: date}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shifts_created]
+                properties:
+                  shifts_created: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/shifts/regenerate:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Schedule]
+      summary: Delete a week's shifts and assignments, then generate them again from the A/B templates
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - {$ref: '#/components/parameters/weekOf'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generated, week_start]
+                properties:
+                  generated: {type: integer}
+                  week_start: {type: string, format: date}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/shifts/{shiftId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: shiftId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Schedule]
+      summary: One shift
+      description: Needs `schedule:view`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScheduledShift'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Schedule]
+      summary: Update a shift
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateShiftRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScheduledShift'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Schedule]
+      summary: Delete a shift
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/shifts/{shiftId}/assignments:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: shiftId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Schedule]
+      summary: Assignments of a shift
+      description: Needs `schedule:view`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ShiftAssignment'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/templates:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Shift templates]
+      summary: The store's shift templates
+      description: Needs `schedule:view`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ShiftSlot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Shift templates]
+      summary: Create a shift template
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateShiftSlotRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ShiftSlot'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/templates/{templateId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: templateId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    delete:
+      tags: [Shift templates]
+      summary: Delete a shift template
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/templates/{templateId}/publish:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: templateId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Shift templates]
+      summary: Create the shifts of the template's scheme (A or B) for the next four weeks
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shifts_created]
+                properties:
+                  shifts_created: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/coverage:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Coverage]
+      summary: Staffing against requirements over a period
+      description: Needs `coverage:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CoverageReport'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/coverage-requirements:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Coverage]
+      summary: Staffing requirements
+      description: Needs `store:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/CoverageRequirement'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Coverage]
+      summary: Create a staffing requirement
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CoverageRequirementRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CoverageRequirement'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/coverage-requirements/{reqId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: reqId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [Coverage]
+      summary: Update a staffing requirement
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CoverageRequirementRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CoverageRequirement'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Coverage]
+      summary: Delete a staffing requirement
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/coverage/gaps:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Coverage]
+      summary: Understaffed slots over a period
+      description: Needs `coverage:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/CoverageSlot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/leave-requests:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Leave and swaps]
+      summary: 'Leave requests: the store''s for a manager, their own for an employee'
+      description: Needs `leave:view`.
+      parameters:
+        - {$ref: '#/components/parameters/status'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/LeaveRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Leave and swaps]
+      summary: Request a leave; employee_id defaults to the caller
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_date, end_date, type]
+              properties:
+                employee_id: {type: string, format: uuid, nullable: true}
+                start_date: {type: string, format: date}
+                end_date: {type: string, format: date}
+                type: {type: string}
+                reason: {type: string, nullable: true}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/LeaveRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/leave-requests/{leaveId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: leaveId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Leave and swaps]
+      summary: One leave request
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/LeaveRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Leave and swaps]
+      summary: Cancel a pending leave request
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/leave-requests/{leaveId}/impact:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: leaveId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Leave and swaps]
+      summary: What approving the leave would cancel
+      description: Needs `leave:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/LeaveImpact'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/leave-requests/{leaveId}/review:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: leaveId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [Leave and swaps]
+      summary: Approve or reject a leave; approving cancels the employee's assignments in the period,
+        all or nothing
+      description: Needs `leave:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ReviewLeaveRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/LeaveRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/swap-requests:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Leave and swaps]
+      summary: 'Swap requests: the store''s for a manager, their own for an employee'
+      parameters:
+        - {$ref: '#/components/parameters/status'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/SwapRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Leave and swaps]
+      summary: Request a shift swap
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateSwapRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SwapRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/swap-requests/{swapId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: swapId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Leave and swaps]
+      summary: One swap request
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SwapRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/swap-requests/{swapId}/review:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: swapId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [Leave and swaps]
+      summary: Accept, reject or cancel a swap; accepting moves the assignments, all or nothing
+      description: Needs `swap:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ReviewSwapRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SwapRequest'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/rules:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Rules]
+      summary: Scheduling rules
+      description: Needs `store:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Rule'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Rules]
+      summary: Create a rule
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateRuleRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Rule'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/rules/{ruleId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: ruleId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Rules]
+      summary: One rule
+      description: Needs `store:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Rule'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Rules]
+      summary: Update a rule
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateRuleRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Rule'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Rules]
+      summary: Delete a rule
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/models/{scheme}/metrics:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: scheme
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [A, B]
+    get:
+      tags: [Plans]
+      summary: Weekly metrics of a planning model
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/weeks'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/PlanningModelMetrics'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Plans]
+      summary: The plan of a week
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/week'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SchedulePlan'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans/{planId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: planId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Plans]
+      summary: One plan
+      description: Needs `schedule:view`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SchedulePlan'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans/{planId}/history:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: planId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Plans]
+      summary: Snapshots of a plan
+      description: Needs `schedule:view`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshots]
+                properties:
+                  snapshots:
+                    type: array
+                    items: {$ref: '#/components/schemas/PlanSnapshot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans/{planId}/override:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: planId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Plans]
+      summary: Record a change made after publication
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RecordOverrideRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans/{planId}/publish:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: planId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Plans]
+      summary: Publish a plan and keep a snapshot
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/PublishPlanRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SchedulePlan'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/plans/{planId}/rollback:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: planId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Plans]
+      summary: Go back to a snapshot
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RollbackPlanRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SchedulePlan'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/qualifications:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Qualifications]
+      summary: The store's qualifications
+      description: Needs `store:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/QualificationList'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Qualifications]
+      summary: Create a qualification
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateQualificationRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Qualification'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/qualifications/expiring:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Qualifications]
+      summary: Employee qualifications that expire soon
+      description: Needs `store:manage`.
+      parameters:
+        - {$ref: '#/components/parameters/days'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmployeeQualificationList'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/qualifications/{qualId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: qualId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [Qualifications]
+      summary: Update a qualification
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateQualificationRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Qualification'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Qualifications]
+      summary: Delete a qualification
+      description: Needs `store:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/ai/insights:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [AI]
+      summary: Insights about the schedule
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/AIInsight'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/ai/insights/{insightId}/dismiss:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: insightId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    put:
+      tags: [AI]
+      summary: Dismiss an insight
+      description: Needs `schedule:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/ai/optimize:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [AI]
+      summary: Suggested changes over a period
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/from'}
+        - {$ref: '#/components/parameters/to'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OptimizeSchedule'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/stores/{storeId}/ai/suggest-assignment:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [AI]
+      summary: Employees ranked for a shift
+      description: Needs `schedule:view`.
+      parameters:
+        - {$ref: '#/components/parameters/shiftId'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SuggestAssignment'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/manager/employees:
+    get:
+      tags: [Manager]
+      summary: Employees of the manager's store
+      description: Needs `employees:manage`.
+      parameters:
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Employee'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Manager]
+      summary: Create an employee in the manager's store
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateEmployeeRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/manager/employees/{employeeId}:
+    parameters:
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Manager]
+      summary: One employee of the manager's store
+      description: Needs `employees:manage`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Manager]
+      summary: Update an employee of the manager's store
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateEmployeeRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Manager]
+      summary: Delete an employee of the manager's store
+      description: Needs `employees:manage`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Audit log of every store
+      description: Needs `platform:admin`.
+      parameters:
+        - {$ref: '#/components/parameters/storeIdFilter'}
+        - {$ref: '#/components/parameters/action'}
+        - {$ref: '#/components/parameters/resourceType'}
+        - {$ref: '#/components/parameters/auditFrom'}
+        - {$ref: '#/components/parameters/auditTo'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/AuditLog'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/audit-logs/tenant:
+    get:
+      tags: [Admin]
+      summary: Audit log of one store
+      description: Needs `platform:admin`.
+      parameters:
+        - {$ref: '#/components/parameters/tenantId'}
+        - {$ref: '#/components/parameters/action'}
+        - {$ref: '#/components/parameters/resourceType'}
+        - {$ref: '#/components/parameters/auditFrom'}
+        - {$ref: '#/components/parameters/auditTo'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/AuditLog'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/dashboard:
+    get:
+      tags: [Admin]
+      summary: Platform dashboard
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminDashboard'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/employees:
     get:
       tags: [Admin]
-      summary: Cross-tenant employee list (platform admin only)
+      summary: Employees of any store
+      description: Needs `platform:admin`.
       parameters:
-        - { $ref: "#/components/parameters/page" }
-        - { $ref: "#/components/parameters/perPage" }
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+        - {$ref: '#/components/parameters/storeIdFilter'}
+        - {$ref: '#/components/parameters/jobRole'}
+        - {$ref: '#/components/parameters/employeeStatus'}
+        - {$ref: '#/components/parameters/integrity'}
       responses:
-        "200": { description: Paged employees, content: { application/json: { schema: { $ref: "#/components/schemas/Paged" } } } }
-        "403": { $ref: "#/components/responses/Forbidden" }
-  /api/v1/admin/employees/{employeeId}/sessions/revoke:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Employee'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [Admin]
-      summary: Revoke a target employee's sessions (platform admin only)
-      security: [{ sessionCookie: [], csrfToken: [] }]
-      parameters:
-        - { name: employeeId, in: path, required: true, schema: { type: string, format: uuid } }
+      summary: Create an employee in any store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateEmployeeRequest'}}
       responses:
-        "204": { description: Revoked }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/employees/{employeeId}:
+    parameters:
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Admin]
+      summary: One employee of any store
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Admin]
+      summary: Update an employee of any store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateEmployeeRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Admin]
+      summary: Delete an employee of any store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/employees/{employeeId}/sessions/revoke:
+    parameters:
+      - name: employeeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Admin]
+      summary: Sign an employee out of every browser
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/managers:
+    get:
+      tags: [Admin]
+      summary: Managers of any store
+      description: Needs `platform:admin`.
+      parameters:
+        - {$ref: '#/components/parameters/storeIdFilter'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Employee'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Admin]
+      summary: Create a manager and their invite
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateEmployeeRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/managers/{managerId}:
+    parameters:
+      - name: managerId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Admin]
+      summary: One manager
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Admin]
+      summary: Update a manager
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateEmployeeRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Employee'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Admin]
+      summary: Delete a manager
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/managers/{managerId}/resend-invite:
+    parameters:
+      - name: managerId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Admin]
+      summary: Send the invite again, or return a new claim link
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ResendInviteResult'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/metadata:
+    get:
+      tags: [Admin]
+      summary: Values for the admin filters
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Metadata'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Platform totals; kept for older clients, use the dashboard
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminStats'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/stores:
+    get:
+      tags: [Admin]
+      summary: Every store
+      description: Needs `platform:admin`.
+      parameters:
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/perPage'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/Store'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [Admin]
+      summary: Create a store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateStoreRequest'}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Store'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/stores/{storeId}:
+    parameters:
+      - name: storeId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Admin]
+      summary: One store
+      description: Needs `platform:admin`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Store'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Admin]
+      summary: Update a store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/UpdateStoreRequest'}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Store'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [Admin]
+      summary: Delete a store
+      description: Needs `platform:admin`.
+      security:
+        - session: []
+          csrf: []
+      responses:
+        '204':
+          description: Done
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: __Host-parashift_session}
+    csrf: {type: apiKey, in: header, name: X-CSRF-Token}
+  parameters:
+    page:
+      name: page
+      in: query
+      schema: {type: integer, minimum: 1, default: 1}
+    perPage:
+      name: per_page
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      description: A larger value is reduced to 100.
+    from:
+      name: from
+      in: query
+      required: true
+      schema: {type: string, format: date}
+    to:
+      name: to
+      in: query
+      required: true
+      schema: {type: string, format: date}
+      description: Inclusive.
+    date:
+      name: date
+      in: query
+      required: true
+      schema: {type: string, format: date}
+    weekOf:
+      name: week_of
+      in: query
+      required: true
+      schema: {type: string, format: date}
+      description: A Monday.
+    week:
+      name: week
+      in: query
+      required: true
+      schema: {type: string, format: date}
+      description: A Monday.
+    weeks:
+      name: weeks
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 104, default: 8}
+      description: A larger value is reduced to 104.
+    days:
+      name: days
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 365, default: 30}
+      description: A larger value is reduced to 365.
+    year:
+      name: year
+      in: query
+      schema: {type: integer, minimum: 2000, maximum: 2100}
+      description: Defaults to the current year.
+    zone:
+      name: zone
+      in: query
+      schema: {type: string, default: metropole}
+    status:
+      name: status
+      in: query
+      schema: {type: string}
+      description: 'Leave requests: pending, approved, rejected. Swaps: pending, accepted, rejected, cancelled.
+        Ignored for an employee.'
+    shiftId:
+      name: shift_id
+      in: query
+      required: true
+      schema: {type: string, format: uuid}
+    storeIdFilter:
+      name: store_id
+      in: query
+      schema: {type: string, format: uuid}
+    jobRole:
+      name: job_role
+      in: query
+      schema: {type: string}
+    employeeStatus:
+      name: status
+      in: query
+      schema:
+        type: string
+        enum: [active, pending, unclaimed]
+    integrity:
+      name: filter
+      in: query
+      schema:
+        type: string
+        enum: [noStore, noRole, expiredTokens]
+    tenantId:
+      name: tenant_id
+      in: query
+      schema: {type: string, format: uuid}
+      description: The store.
+    action:
+      name: action
+      in: query
+      schema: {type: string}
+    resourceType:
+      name: resource_type
+      in: query
+      schema: {type: string}
+    auditFrom:
+      name: from
+      in: query
+      schema: {type: string}
+      description: A date or an RFC 3339 time.
+    auditTo:
+      name: to
+      in: query
+      schema: {type: string}
+      description: A date, that day included, or an RFC 3339 time.
+    returnTo:
+      name: return_to
+      in: query
+      schema: {type: string}
+      description: A path of the web app; anything else is replaced by /.
+    code:
+      name: code
+      in: query
+      schema: {type: string}
+    state:
+      name: state
+      in: query
+      schema: {type: string}
+  responses:
+    Forbidden:
+      description: Not allowed. Plain text when the permission is missing, JSON for any other reason,
+        such as another store or a wrong CSRF token.
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        text/plain:
+          schema: {type: string}
+    Unauthorized:
+      description: No session, or it has ended
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+    Error:
+      description: Any other error. Only a crash of the server (500) answers in plain text.
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+  schemas:
+    AIInsight:
+      type: object
+      required: [id, store_id, type, message, recommendation, dismissed, created_at]
+      properties:
+        created_at: {type: string}
+        dismissed: {type: boolean}
+        id: {type: string, format: uuid}
+        message: {type: string}
+        recommendation: {type: string}
+        related_emp_id: {type: string, format: uuid, nullable: true}
+        related_shift_id: {type: string, format: uuid, nullable: true}
+        store_id: {type: string, format: uuid}
+        type: {type: string}
+    AddEmployeeQualificationRequest:
+      type: object
+      properties:
+        document_url: {type: string}
+        expiry_date: {type: string, nullable: true}
+        issue_date: {type: string, nullable: true}
+        qualification_id: {type: string, format: uuid}
+    AdminDashboard:
+      type: object
+      required: [organization, users, integrity, activity]
+      properties:
+        activity:
+          type: object
+          required: [recentStores, recentInvites]
+          properties:
+            recentInvites:
+              type: array
+              items:
+                type: object
+                required: [employeeId, email, createdAt]
+                properties:
+                  createdAt: {type: string}
+                  email: {type: string}
+                  employeeId: {type: string}
+            recentStores:
+              type: array
+              items:
+                type: object
+                required: [id, name, createdAt]
+                properties:
+                  createdAt: {type: string}
+                  id: {type: string}
+                  name: {type: string}
+        integrity:
+          type: object
+          required: [noStore, noRole, expiredTokens]
+          properties:
+            expiredTokens: {type: integer}
+            noRole: {type: integer}
+            noStore: {type: integer}
+        organization:
+          type: object
+          required: [totalStores, activeStores, inactiveStores]
+          properties:
+            activeStores: {type: integer}
+            inactiveStores: {type: integer}
+            totalStores: {type: integer}
+        users:
+          type: object
+          required: [totalEmployees, totalManagers, activeEmployees, pendingInvites, unclaimed]
+          properties:
+            activeEmployees: {type: integer}
+            pendingInvites: {type: integer}
+            totalEmployees: {type: integer}
+            totalManagers: {type: integer}
+            unclaimed: {type: integer}
+    AdminStats:
+      type: object
+      required: [total_stores, total_employees, pending_leave_requests, pending_swap_requests]
+      properties:
+        pending_leave_requests: {type: integer}
+        pending_swap_requests: {type: integer}
+        total_employees: {type: integer}
+        total_stores: {type: integer}
+    Assignment:
+      type: object
+      required:
+        - id
+        - store_id
+        - shift_id
+        - employee_id
+        - status
+        - shift_date
+        - shift_start_time
+        - shift_end_time
+        - violations
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        employee_id: {type: string, format: uuid}
+        id: {type: string, format: uuid}
+        shift_date: {type: string}
+        shift_end_time: {type: string}
+        shift_id: {type: string, format: uuid}
+        shift_start_time: {type: string}
+        status: {type: string}
+        store_id: {type: string, format: uuid}
+        updated_at: {type: string}
+        violations:
+          type: array
+          items:
+            type: object
+            required: [rule_id, rule_type, severity, message, shift_id, employee_id]
+            properties:
+              employee_id: {type: string, format: uuid}
+              key: {type: string}
+              message: {type: string}
+              params: {type: object, additionalProperties: {}}
+              rule_id: {type: string, format: uuid}
+              rule_type: {type: string}
+              severity: {type: string}
+              shift_id: {type: string, format: uuid}
+    AuditLog:
+      type: object
+      required: [id, tenant_id, actor_id, actor_name, action, resource_type, resource_id, created_at]
+      properties:
+        action: {type: string}
+        actor_id: {type: string, format: uuid}
+        actor_name: {type: string}
+        after: {}
+        before: {}
+        created_at: {type: string}
+        id: {type: string, format: uuid}
+        resource_id: {type: string}
+        resource_type: {type: string}
+        tenant_id: {type: string, format: uuid}
+    Availability:
+      type: object
+      required: [id, tenant_id, employee_id, date, time_ranges, note, created_at, updated_at]
+      properties:
+        created_at: {type: string}
+        date: {type: string}
+        employee_id: {type: string, format: uuid}
+        id: {type: string, format: uuid}
+        note: {type: string}
+        tenant_id: {type: string, format: uuid}
+        time_ranges:
+          type: array
+          items:
+            type: object
+            required: [start, end]
+            properties:
+              end: {type: string}
+              start: {type: string}
+        updated_at: {type: string}
+    CoverageReport:
+      type: object
+      required: [items, total_slots, gap_count]
+      properties:
+        gap_count: {type: integer}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/CoverageSlot'}
+        total_slots: {type: integer}
+    CoverageRequirement:
+      type: object
+      required:
+        - id
+        - store_id
+        - day_of_week
+        - start_time
+        - end_time
+        - min_staff
+        - required_role
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        day_of_week: {type: integer}
+        end_time: {type: string}
+        id: {type: string, format: uuid}
+        min_staff: {type: integer}
+        required_role: {type: string}
+        start_time: {type: string}
+        store_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    CoverageRequirementRequest:
+      type: object
+      required: [day_of_week, start_time, end_time, min_staff]
+      properties:
+        day_of_week: {type: integer}
+        end_time: {type: string}
+        min_staff: {type: integer}
+        required_role: {type: string, nullable: true}
+        start_time: {type: string}
+    CoverageSlot:
+      type: object
+      required:
+        - date
+        - start_time
+        - end_time
+        - status
+        - assigned_count
+        - required_count
+        - missing_role
+        - required_role
+      properties:
+        assigned_count: {type: integer}
+        date: {type: string}
+        end_time: {type: string}
+        missing_role: {type: boolean}
+        required_count: {type: integer}
+        required_role: {type: string}
+        start_time: {type: string}
+        status: {type: string}
+    CreateAssignmentRequest:
+      type: object
+      required: [shift_id, employee_id]
+      properties:
+        employee_id: {type: string, format: uuid}
+        shift_id: {type: string, format: uuid}
+    CreateEmployeeRequest:
+      type: object
+      required: [name, position, job_role, start_date]
+      properties:
+        auth_id: {type: string}
+        email: {type: string}
+        job_role: {type: string}
+        name: {type: string}
+        position: {type: string}
+        start_date: {type: string, format: date-time}
+        store_id: {type: string, format: uuid, nullable: true}
+    CreateQualificationRequest:
+      type: object
+      properties:
+        issuing_body: {type: string}
+        name: {type: string}
+        required_for_role: {type: string}
+    CreateRuleRequest:
+      type: object
+      properties:
+        configuration: {type: object, additionalProperties: {}}
+        description: {type: string}
+        is_enabled: {type: boolean, nullable: true}
+        rule_type: {type: string}
+        severity: {type: string}
+    CreateShiftRequest:
+      type: object
+      required: [date, start_time, end_time]
+      properties:
+        date: {type: string, format: date-time}
+        end_time: {type: string}
+        required_qualification: {type: string, nullable: true}
+        role: {type: string, nullable: true}
+        source: {type: string, nullable: true}
+        source_template_id: {type: string, format: uuid, nullable: true}
+        start_time: {type: string}
+    CreateShiftSlotRequest:
+      type: object
+      properties:
+        day_of_week: {type: integer}
+        end_time: {type: string}
+        required_role: {type: string}
+        scheme: {type: string}
+        start_time: {type: string}
+    CreateStoreExceptionRequest:
+      type: object
+      properties:
+        date: {type: string}
+        note: {type: string}
+        type: {type: string}
+    CreateStoreRequest:
+      type: object
+      required: [name, timezone]
+      properties:
+        name: {type: string}
+        opening_hours:
+          type: array
+          items:
+            type: object
+            required: [day_of_week, open_time, close_time]
+            properties:
+              close_time: {type: string}
+              day_of_week: {type: integer}
+              open_time: {type: string}
+        timezone: {type: string}
+    CreateSwapRequest:
+      type: object
+      required: [shift_instance_id]
+      properties:
+        note: {type: string, nullable: true}
+        shift_instance_id: {type: string, format: uuid}
+        target_employee_id: {type: string, format: uuid, nullable: true}
+        target_shift_id: {type: string, format: uuid, nullable: true}
+    Employee:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - name
+        - position
+        - job_role
+        - contract_id
+        - start_date
+        - auth_id
+        - created_at
+        - updated_at
+      properties:
+        auth_id: {type: string}
+        claim_token: {type: string, nullable: true}
+        contract_id: {type: string, format: uuid, nullable: true}
+        created_at: {type: string}
+        email: {type: string}
+        id: {type: string, format: uuid}
+        job_role: {type: string}
+        name: {type: string}
+        position: {type: string}
+        start_date: {type: string}
+        store_name: {type: string}
+        tenant_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    EmployeeQualification:
+      type: object
+      required: [id, employee_id, qualification_id, verified, created_at]
+      properties:
+        created_at: {type: string}
+        document_url: {type: string}
+        employee_id: {type: string, format: uuid}
+        expiring_in_days: {type: integer, nullable: true}
+        expiry_date: {type: string, nullable: true}
+        id: {type: string, format: uuid}
+        issue_date: {type: string, nullable: true}
+        qualification_id: {type: string, format: uuid}
+        qualification_name: {type: string}
+        verified: {type: boolean}
+    EmployeeQualificationList:
+      type: object
+      required: [qualifications]
+      properties:
+        qualifications:
+          type: array
+          items: {$ref: '#/components/schemas/EmployeeQualification'}
+    Error:
+      type: object
+      description: Every error of the API.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, description: 'Class of error, e.g. not_found or conflict.'}
+            key: {type: string, description: 'Translation key the web app shows, e.g. errors.conflict.'}
+            message: {type: string, description: English text for developers.}
+            details:
+              description: More about the error; its shape depends on the code.
+    LeaveImpact:
+      type: object
+      required: [affected_shifts, total_cancellations, total_hours_lost, uncovered_shifts]
+      properties:
+        affected_shifts:
+          type: array
+          items:
+            type: object
+            required: [date, start_time, end_time, role, other_assigned, will_need_cover]
+            properties:
+              date: {type: string}
+              end_time: {type: string}
+              other_assigned: {type: integer}
+              role: {type: string}
+              start_time: {type: string}
+              will_need_cover: {type: boolean}
+        total_cancellations: {type: integer}
+        total_hours_lost: {type: number}
+        uncovered_shifts: {type: integer}
+    LeaveRequest:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - employee_id
+        - start_date
+        - end_date
+        - type
+        - status
+        - reason
+        - reviewed_by
+        - reviewed_at
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        employee_id: {type: string, format: uuid}
+        end_date: {type: string}
+        id: {type: string, format: uuid}
+        reason: {type: string}
+        reviewed_at: {type: string, nullable: true}
+        reviewed_by: {type: string, format: uuid, nullable: true}
+        start_date: {type: string}
+        status: {type: string}
+        tenant_id: {type: string, format: uuid}
+        type: {type: string}
+        updated_at: {type: string}
+    Me:
+      type: object
+      required: [id, name, position, job_role, locale]
+      properties:
+        email: {type: string}
+        id: {type: string}
+        job_role: {type: string}
+        locale: {type: string}
+        name: {type: string}
+        position: {type: string}
+        store_id: {type: string, nullable: true}
+    Metadata:
+      type: object
+      required: [employeeRoles, employeeStatuses, integrityFilters]
+      properties:
+        employeeRoles:
+          type: array
+          items:
+            type: object
+            required: [value, label, description]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {type: string}
+        employeeStatuses:
+          type: array
+          items:
+            type: object
+            required: [value, label, description]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {type: string}
+        integrityFilters:
+          type: array
+          items:
+            type: object
+            required: [value, label, description]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {type: string}
+    MyShift:
+      type: object
+      required: [shift_instance_id, date, start_time, end_time, role, status, assigned_at]
+      properties:
+        assigned_at: {type: string, format: date-time}
+        date: {type: string, format: date-time}
+        end_time: {type: string}
+        role: {type: string}
+        shift_instance_id: {type: string, format: uuid}
+        start_time: {type: string}
+        status: {type: string}
+    OptimizeSchedule:
+      type: object
+      required: [date_from, date_to, suggestions]
+      properties:
+        date_from: {type: string, format: date-time}
+        date_to: {type: string, format: date-time}
+        suggestions:
+          type: array
+          items:
+            type: object
+            required: [shift_id, recommended_employee_id, reason]
+            properties:
+              reason: {type: string}
+              recommended_employee_id: {type: string, format: uuid}
+              shift_id: {type: string, format: uuid}
+    Options:
+      type: object
+      required:
+        - employee_positions
+        - job_roles
+        - leave_types
+        - rule_types
+        - rule_severities
+        - days_of_week
+        - shift_statuses
+        - assignment_statuses
+        - plan_states
+      properties:
+        assignment_statuses:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              label: {type: string}
+              value: {}
+        days_of_week:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              label: {type: string}
+              value: {}
+        employee_positions:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {}
+        job_roles:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {}
+        leave_types:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              label: {type: string}
+              value: {}
+        plan_states:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              label: {type: string}
+              value: {}
+        rule_severities:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {}
+        rule_types:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              description: {type: string}
+              label: {type: string}
+              value: {}
+        shift_statuses:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              label: {type: string}
+              value: {}
+    Page:
+      type: object
+      required: [data, page, perPage, totalItems, totalPages]
+      properties:
+        data: {type: array, items: {}}
+        page: {type: integer}
+        perPage: {type: integer}
+        totalItems: {type: integer, format: int64}
+        totalPages: {type: integer}
+    PlanSnapshot:
+      type: object
+      required: [version, captured_at, shift_count, published_by]
+      properties:
+        captured_at: {type: string}
+        published_by: {type: string, format: uuid}
+        shift_count: {type: integer}
+        version: {type: integer}
+    PlanningModelMetrics:
+      type: object
+      required: [scheme, metrics, summary]
+      properties:
+        metrics:
+          type: array
+          items:
+            type: object
+            required: [scheme, week_start, coverage_rate, overtime_hours, adjustment_count, violation_count]
+            properties:
+              adjustment_count: {type: integer}
+              coverage_rate: {type: number}
+              overtime_hours: {type: number}
+              scheme: {type: string}
+              violation_count: {type: integer}
+              week_start: {type: string}
+        scheme: {type: string}
+        summary:
+          type: object
+          required: [avg_coverage_rate, avg_overtime_hours, avg_adjustment_count, sample_weeks]
+          properties:
+            avg_adjustment_count: {type: number}
+            avg_coverage_rate: {type: number}
+            avg_overtime_hours: {type: number}
+            sample_weeks: {type: integer}
+    PublicHoliday:
+      type: object
+      required: [date, name, zone]
+      properties:
+        date: {type: string}
+        name: {type: string}
+        zone: {type: string}
+    PublishPlanRequest:
+      type: object
+      properties:
+        note: {type: string}
+    Qualification:
+      type: object
+      required: [id, name, created_at]
+      properties:
+        created_at: {type: string}
+        id: {type: string, format: uuid}
+        issuing_body: {type: string}
+        name: {type: string}
+        required_for_role: {type: string}
+    QualificationList:
+      type: object
+      required: [qualifications]
+      properties:
+        qualifications:
+          type: array
+          items: {$ref: '#/components/schemas/Qualification'}
+    RecordOverrideRequest:
+      type: object
+      properties:
+        reason: {type: string}
+        shift_id: {type: string, format: uuid}
+    ResendInviteResult:
+      type: object
+      required: [email_sent]
+      properties:
+        claim_token: {type: string, nullable: true}
+        email_sent: {type: boolean}
+    ReviewLeaveRequest:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string}
+    ReviewSwapRequest:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string}
+    RollbackPlanRequest:
+      type: object
+      properties:
+        note: {type: string}
+        snapshot_version: {type: integer}
+    Rule:
+      type: object
+      required:
+        - id
+        - store_id
+        - rule_type
+        - is_enabled
+        - severity
+        - description
+        - configuration
+        - created_at
+        - updated_at
+      properties:
+        configuration: {}
+        created_at: {type: string}
+        description: {type: string}
+        id: {type: string, format: uuid}
+        is_enabled: {type: boolean}
+        rule_type: {type: string}
+        severity: {type: string}
+        store_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    SchedulePlan:
+      type: object
+      required: [id, store_id, week_start, state, version, created_at, updated_at]
+      properties:
+        created_at: {type: string}
+        id: {type: string, format: uuid}
+        published_at: {type: string, nullable: true}
+        published_by: {type: string, format: uuid, nullable: true}
+        state: {type: string}
+        store_id: {type: string, format: uuid}
+        updated_at: {type: string}
+        version: {type: integer}
+        week_start: {type: string}
+    ScheduledShift:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - date
+        - start_time
+        - end_time
+        - role
+        - required_qualification
+        - source
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        date: {type: string}
+        end_time: {type: string}
+        id: {type: string, format: uuid}
+        required_qualification: {type: string}
+        role: {type: string}
+        source: {type: string}
+        source_template_id: {type: string, format: uuid, nullable: true}
+        start_time: {type: string}
+        tenant_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    Session:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated: {type: boolean}
+        csrf: {type: string}
+        user:
+          type: object
+          nullable: true
+          required: [sub]
+          properties:
+            email: {type: string}
+            name: {type: string}
+            sub: {type: string}
+    SetAvailabilityRequest:
+      type: object
+      required: [employee_id, date, time_ranges]
+      properties:
+        date: {type: string, format: date-time}
+        employee_id: {type: string, format: uuid}
+        note: {type: string, nullable: true}
+        time_ranges:
+          type: array
+          items:
+            type: object
+            required: [start, end]
+            properties:
+              end: {type: string}
+              start: {type: string}
+    Shift:
+      type: object
+      required:
+        - id
+        - store_id
+        - date
+        - start_time
+        - end_time
+        - role
+        - required_count
+        - status
+        - source
+        - needs_cover
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        date: {type: string}
+        end_time: {type: string}
+        id: {type: string, format: uuid}
+        needs_cover: {type: boolean}
+        required_count: {type: integer}
+        role: {type: string}
+        source: {type: string}
+        start_time: {type: string}
+        status: {type: string}
+        store_id: {type: string, format: uuid}
+        template_id: {type: string, format: uuid, nullable: true}
+        updated_at: {type: string}
+    ShiftAssignment:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - shift_instance_id
+        - employee_id
+        - status
+        - assigned_by
+        - assigned_at
+        - created_at
+      properties:
+        assigned_at: {type: string}
+        assigned_by: {type: string, format: uuid}
+        created_at: {type: string}
+        employee_id: {type: string, format: uuid}
+        id: {type: string, format: uuid}
+        shift_instance_id: {type: string, format: uuid}
+        status: {type: string}
+        tenant_id: {type: string, format: uuid}
+    ShiftSlot:
+      type: object
+      required:
+        - id
+        - store_id
+        - scheme
+        - day_of_week
+        - start_time
+        - end_time
+        - required_role
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        day_of_week: {type: integer}
+        end_time: {type: string}
+        id: {type: string, format: uuid}
+        required_role: {type: string}
+        scheme: {type: string}
+        start_time: {type: string}
+        store_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    Store:
+      type: object
+      required: [id, name, opening_hours, timezone, created_at, updated_at]
+      properties:
+        created_at: {type: string}
+        id: {type: string, format: uuid}
+        name: {type: string}
+        opening_hours:
+          type: array
+          items:
+            type: object
+            required: [day_of_week, open_time, close_time]
+            properties:
+              close_time: {type: string}
+              day_of_week: {type: integer}
+              open_time: {type: string}
+        timezone: {type: string}
+        updated_at: {type: string}
+    StoreException:
+      type: object
+      required: [id, store_id, date, type]
+      properties:
+        date: {type: string}
+        id: {type: string, format: uuid}
+        note: {type: string}
+        store_id: {type: string, format: uuid}
+        type: {type: string}
+    SuggestAssignment:
+      type: object
+      required: [shift_id, suggestions]
+      properties:
+        shift_id: {type: string, format: uuid}
+        suggestions:
+          type: array
+          items:
+            type: object
+            required: [shift_id, employee_id, employee_name, reason]
+            properties:
+              employee_id: {type: string, format: uuid}
+              employee_name: {type: string}
+              reason: {type: string}
+              shift_id: {type: string, format: uuid}
+    SwapRequest:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - requester_id
+        - target_employee_id
+        - shift_instance_id
+        - target_shift_id
+        - status
+        - note
+        - reviewed_by
+        - created_at
+        - updated_at
+      properties:
+        created_at: {type: string}
+        id: {type: string, format: uuid}
+        note: {type: string}
+        requester_id: {type: string, format: uuid}
+        reviewed_by: {type: string, format: uuid, nullable: true}
+        shift_instance_id: {type: string, format: uuid}
+        status: {type: string}
+        target_employee_id: {type: string, format: uuid, nullable: true}
+        target_shift_id: {type: string, format: uuid, nullable: true}
+        tenant_id: {type: string, format: uuid}
+        updated_at: {type: string}
+    UpdateEmployeeQualificationRequest:
+      type: object
+      properties:
+        document_url: {type: string}
+        expiry_date: {type: string, nullable: true}
+        issue_date: {type: string, nullable: true}
+        verified: {type: boolean, nullable: true}
+    UpdateEmployeeRequest:
+      type: object
+      properties:
+        job_role: {type: string, nullable: true}
+        locale: {type: string, nullable: true}
+        name: {type: string, nullable: true}
+        position: {type: string, nullable: true}
+        start_date: {type: string, format: date-time, nullable: true}
+    UpdateLocaleRequest:
+      type: object
+      properties:
+        locale: {type: string}
+    UpdateQualificationRequest:
+      type: object
+      properties:
+        issuing_body: {type: string}
+        name: {type: string}
+        required_for_role: {type: string}
+    UpdateRuleRequest:
+      type: object
+      properties:
+        configuration: {type: object, additionalProperties: {}}
+        description: {type: string}
+        is_enabled: {type: boolean, nullable: true}
+        severity: {type: string}
+    UpdateShiftRequest:
+      type: object
+      properties:
+        date: {type: string, format: date-time, nullable: true}
+        end_time: {type: string, nullable: true}
+        required_qualification: {type: string, nullable: true}
+        role: {type: string, nullable: true}
+        source: {type: string, nullable: true}
+        source_template_id: {type: string, format: uuid, nullable: true}
+        start_time: {type: string, nullable: true}
+    UpdateStoreRequest:
+      type: object
+      properties:
+        name: {type: string, nullable: true}
+        opening_hours:
+          type: array
+          items:
+            type: object
+            required: [day_of_week, open_time, close_time]
+            properties:
+              close_time: {type: string}
+              day_of_week: {type: integer}
+              open_time: {type: string}
+        timezone: {type: string, nullable: true}
+    UpsertWeekTemplateRequest:
+      type: object
+      required: [employee_id, templates]
+      properties:
+        employee_id: {type: string, format: uuid}
+        templates:
+          type: array
+          items:
+            type: object
+            required: [week_type, day_of_week, start_time, end_time, role]
+            properties:
+              day_of_week: {type: integer}
+              end_time: {type: string}
+              role: {type: string}
+              start_time: {type: string}
+              week_type: {type: string}
+    Version:
+      type: object
+      required: [version, commit, build_time]
+      properties:
+        build_time: {type: string}
+        commit: {type: string}
+        version: {type: string}
+    WeekTemplate:
+      type: object
+      required: [employee_id, week_type, entries]
+      properties:
+        employee_id: {type: string, format: uuid}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [week_type, day_of_week, start_time, end_time, role]
+            properties:
+              day_of_week: {type: integer}
+              end_time: {type: string}
+              role: {type: string}
+              start_time: {type: string}
+              week_type: {type: string}
+        week_type: {type: string}
