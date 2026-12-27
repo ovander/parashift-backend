@@ -251,6 +251,10 @@ func (s *AIService) OptimizeSchedule(
 		return &dto.OptimizeScheduleResponse{DateFrom: req.DateFrom, DateTo: req.DateTo, Suggestions: []dto.OptimizeScheduleSuggestion{}}, nil
 	}
 
+	if suggestions == nil { // the model answered null
+		suggestions = []dto.OptimizeScheduleSuggestion{}
+	}
+
 	resp := &dto.OptimizeScheduleResponse{
 		DateFrom:    req.DateFrom,
 		DateTo:      req.DateTo,

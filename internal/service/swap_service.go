@@ -137,6 +137,12 @@ func (s *SwapService) ReviewSwapRequest(ctx context.Context, tenantID, id uuid.U
 		return nil, apierror.BadRequest("status must be 'accepted', 'rejected', or 'cancelled'").WithKey("errors.invalidInput")
 	}
 
+	// Once closed, a swap stays closed: rejecting an accepted one would not move
+	// the assignments back, and accepting a rejected one would still move them.
+	if swapRequest.Status != model.SwapStatusPending {
+		return nil, apierror.Conflict("swap request has already been reviewed").WithKey("errors.conflict")
+	}
+
 	now := time.Now()
 	reviewedBy := ctxutil.GetUserID(ctx)
 
