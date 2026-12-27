@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 - Approving a leave, or accepting a swap, now succeeds or fails as a whole. An approved leave could
   leave the employee on a shift, and a swap that a rule blocked, or that failed, stayed "accepted".
   When someone else changed an assignment meanwhile, the answer is 409 and nothing is saved.
+- A swap that was already accepted, rejected or cancelled can no longer be reviewed again (409).
 - The OpenAPI contract described 20 of the 118 operations and a wrong error format. It now covers
   all of them, and tests keep it equal to the router, the Go types and real responses (#26).
 - Empty lists are `[]`, never `null` (the caller's schedule, coverage, week templates, opening

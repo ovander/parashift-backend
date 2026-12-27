@@ -155,12 +155,15 @@ func TestRevocation_CachesFloorLookups(t *testing.T) {
 func TestRevocation_SlowLookupDoesNotUndoARevocation(t *testing.T) {
 	var svc *RevocationService
 	started := time.Now()
+	lookups := 0
 	svc = newRevSvc(&testutil.MockTokenRevocationRepo{
 		GetBySubFn: func(ctx context.Context, sub string) (*model.TokenRevocation, error) {
+			lookups++
 			require.NoError(t, svc.RevokeSessions(ctx, sub)) // lands while the lookup runs
 			return nil, nil
 		},
 	})
 	assert.True(t, svc.SessionRevoked("user-1", started), "the lookup in flight sees the revocation")
 	assert.True(t, svc.SessionRevoked("user-1", started), "and so does the cache")
+	assert.Equal(t, 1, lookups, "the second answer came from the cache")
 }
