@@ -666,7 +666,8 @@ func TestBFF_RevokeEndsEverySession(t *testing.T) {
 	e.store.Put(s)
 	assert.Equal(t, http.StatusUnauthorized, e.api(phone, ""))
 
-	// Signing in again works, and another user is not affected.
+	// Signing in again works. The fake Socrate knows one user, so another user is
+	// checked at the service.
 	e.now.Store(time.Now().UnixNano())
 	assert.Equal(t, http.StatusNoContent, e.api(e.signIn(), ""))
 	assert.False(t, e.rev.SessionRevoked("43", time.Now().Add(-time.Hour)))
