@@ -196,3 +196,17 @@ func TestReviewSwap_DatabaseErrorIsNotAConflict(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, appErr.StatusCode)
 	assert.Empty(t, f.saved, "nothing is written")
 }
+
+func TestReviewSwap_AClosedSwapStaysClosed(t *testing.T) {
+	for _, from := range []string{model.SwapStatusAccepted, model.SwapStatusRejected, model.SwapStatusCancelled} {
+		for _, to := range []string{model.SwapStatusAccepted, model.SwapStatusRejected, model.SwapStatusCancelled} {
+			t.Run(from+" to "+to, func(t *testing.T) {
+				f := newSwapFixture()
+				f.swap.Status = from
+				_, err := f.svc.ReviewSwapRequest(context.Background(), f.tenant, f.swap.ID, dto.ReviewSwapRequest{Status: to})
+				requireConflict(t, err)
+				assert.Empty(t, f.saved, "nothing is written")
+			})
+		}
+	}
+}
