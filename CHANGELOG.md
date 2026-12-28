@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-28
+
+Feature release. **Upgrading from v4.0.4:** no migration; no env change; no web app release needed.
+The coming weeks are checked at the first start: look for `automatic drafts` in the log.
+
 ### Added
 
 - The schedule no longer runs out. When the server starts and every 24 hours, each of the next 12
