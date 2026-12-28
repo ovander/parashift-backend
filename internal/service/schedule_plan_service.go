@@ -104,7 +104,9 @@ func (s *SchedulePlanService) GetByID(ctx context.Context, tenantID, planID uuid
 	return plan, nil
 }
 
-// Publish transitions a plan from DRAFT to PUBLISHED and publishes shifts.
+// Publish publishes the week's shifts and moves a DRAFT plan to PUBLISHED. A
+// PUBLISHED or LIVE plan can be published again: regenerating its week leaves the
+// new shifts in DRAFT. Its state is kept.
 func (s *SchedulePlanService) Publish(ctx context.Context, tenantID, planID uuid.UUID, publishedBy uuid.UUID, note string) (*model.SchedulePlan, error) {
 	logger := ctxutil.GetLogger(ctx)
 	logger.WithFields(logrus.Fields{
@@ -125,14 +127,15 @@ func (s *SchedulePlanService) Publish(ctx context.Context, tenantID, planID uuid
 	}
 
 	logger.WithFields(logrus.Fields{
-		"plan_id":      planID,
+		"plan_id":       planID,
 		"current_state": plan.State,
 	}).Debug("plan state before publish transition")
 
-	if plan.State != model.PlanStateDraft {
-		logger.WithField("current_state", plan.State).Warn("publish rejected: plan not in DRAFT state")
-		return nil, apierror.ValidationError("plan_already_published", "plan must be in DRAFT state to publish").WithKey("errors.conflict")
+	if plan.State == model.PlanStateArchived {
+		logger.WithField("current_state", plan.State).Warn("publish rejected: plan is archived")
+		return nil, apierror.ValidationError("archived", "cannot publish archived plan").WithKey("errors.conflict")
 	}
+	firstPublish := plan.State == model.PlanStateDraft
 
 	// Get all shifts for this week to count them and calculate coverage
 	now := time.Now()
@@ -172,7 +175,9 @@ func (s *SchedulePlanService) Publish(ctx context.Context, tenantID, planID uuid
 	snapshotJSON, _ := json.Marshal(snapshots)
 
 	// Update plan state
-	plan.State = model.PlanStatePublished
+	if firstPublish {
+		plan.State = model.PlanStatePublished
+	}
 	plan.PublishedAt = &now
 	plan.PublishedBy = &publishedBy
 	plan.Snapshots = string(snapshotJSON)
@@ -185,12 +190,12 @@ func (s *SchedulePlanService) Publish(ctx context.Context, tenantID, planID uuid
 
 	logger.WithFields(logrus.Fields{
 		"plan_id":   planID,
-		"new_state": model.PlanStatePublished,
+		"new_state": plan.State,
 		"note":      note,
 	}).Info("schedule plan published successfully")
 
-	// Record metric if service is available
-	if s.metricSvc != nil {
+	// Record the metric once: it resets the week's adjustment count.
+	if s.metricSvc != nil && firstPublish {
 		coverageRate := 1.0 // simplified: assume full coverage
 		scheme := plan.ModelScheme
 		if scheme == "" {
