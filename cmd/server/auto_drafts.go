@@ -23,6 +23,9 @@ func startAutoDrafts(generate func(context.Context, time.Time) (int, error), log
 			}
 		}()
 		n, err := generate(ctx, time.Now())
+		if ctx.Err() != nil {
+			return // shutting down: the next start checks the weeks again
+		}
 		if err != nil {
 			log.WithError(err).WithField("shifts_created", n).Error("automatic drafts: incomplete, next try in 24 hours")
 			return
