@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: `CLAUDE.md` describes a change from start to merge, how Graphify and the plugins are used, and
+  the scheduling pitfalls.
+
 ## [4.0.2] - 2026-12-25
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
