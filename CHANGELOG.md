@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.4] - 2026-12-28
+
+Security and fix release. **Upgrading from v4.0.3:** no migration; no env change; no web app
+release needed. An invite token an employee has already seen stays valid until it expires, 72 hours
+after the invite: to cancel one sooner, delete the pending employee record and create it again.
+
 ### Security
 
 - `GET /stores/{storeId}/employees` and `/employees/{employeeId}` no longer show employees their
