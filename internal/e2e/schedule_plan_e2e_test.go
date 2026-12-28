@@ -101,8 +101,8 @@ func TestE2E_SchedulePlan_Publish(t *testing.T) {
 	}
 }
 
-// TestE2E_SchedulePlan_PublishAlreadyPublished tests publishing a non-DRAFT plan.
-func TestE2E_SchedulePlan_PublishAlreadyPublished(t *testing.T) {
+// TestE2E_SchedulePlan_PublishArchived tests that an archived plan cannot be published.
+func TestE2E_SchedulePlan_PublishArchived(t *testing.T) {
 	mocks := emptyMocks()
 
 	planID := uuid.New()
@@ -117,7 +117,7 @@ func TestE2E_SchedulePlan_PublishAlreadyPublished(t *testing.T) {
 			UpdatedAt: time.Now(),
 		},
 		WeekStart:   time.Now(),
-		State:       model.PlanStatePublished,
+		State:       model.PlanStateArchived,
 		PublishedAt: &publishedTime,
 		PublishedBy: &publishedBy,
 		Snapshots:   "[]",

@@ -118,7 +118,7 @@ func (h *SchedulePlanHandler) Get(w http.ResponseWriter, r *http.Request) {
 	pkg.WriteJSON(w, http.StatusOK, h.svc.PlanToResponse(plan))
 }
 
-// Publish transitions a plan from DRAFT to PUBLISHED.
+// Publish publishes a plan's week, or publishes it again after a change.
 func (h *SchedulePlanHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenantID := ctxutil.GetTenantID(ctx)

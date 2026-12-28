@@ -11,11 +11,14 @@ All notable changes to this project are documented here. The format follows
 - Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
   `GET /public-holidays`, `PATCH /me/locale` and `POST /me/sessions/revoke` answered 401 to a user
   with no store, which is every platform admin.
+- A week that is already published can be published again. Regenerating it left its new shifts in
+  draft, and `POST /plans/{planId}/publish` refused any plan that was not a draft.
 
-## [4.0.2] - 2026-12-25
+## [4.0.2] - 2026-12-28
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
-migration step; back up the database first); no env change.
+migration step; back up the database first); no env change. After the deploy, regenerate the
+shifts already generated from 2027-01-04 on (custom range): they carry the wrong A/B week.
 
 ### Added
 
@@ -27,12 +30,17 @@ migration step; back up the database first); no env change.
 
 ### Changed
 
+- Docs: `CLAUDE.md` describes a change from start to merge, how Graphify and the plugins are used, and
+  the scheduling pitfalls.
 - API-2: unbounded query windows are now clamped server-side (`weeks` ≤ 104, `days` ≤ 365);
   `per_page` is already capped at 100 by `pagination.Parse`. Documented the one list/query
   convention (pagination, windows, filters) in the README (#27).
 
 ### Fixed
 
+- A/B weeks no longer swap after a 53-week year: ISO weeks 53 (2026) and 1 (2027) were both "A" (or
+  both "B"), which inverted every schedule from 2027-01-04. 2026 weeks are unchanged. **After the
+  deploy:** regenerate shifts already generated from 2027-01-04 on (custom range).
 - ARC-4: day/week boundary math now uses the store's timezone instead of UTC /
   `time.Truncate(24h)`, fixing off-by-one near midnight and across DST. New
   `internal/pkg/timeutil` (`Location`, `StartOfDay`, `StartOfWeek`) with DST golden

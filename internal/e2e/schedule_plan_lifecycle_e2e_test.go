@@ -101,9 +101,9 @@ func TestE2E_SchedulePlan_FullLifecycle(t *testing.T) {
 	}
 }
 
-// TestE2E_SchedulePlan_PublishIdempotent tests that publishing an already-published
-// plan returns a meaningful error (422).
-func TestE2E_SchedulePlan_PublishIdempotent(t *testing.T) {
+// TestE2E_SchedulePlan_PublishAgain tests that an already-published plan can be
+// published again, as after a regeneration of its week.
+func TestE2E_SchedulePlan_PublishAgain(t *testing.T) {
 	mocks := emptyMocks()
 
 	planID := uuid.New()
@@ -144,14 +144,8 @@ func TestE2E_SchedulePlan_PublishIdempotent(t *testing.T) {
 	resp := client.do(t, "POST", "/stores/"+storeID.String()+"/plans/"+planID.String()+"/publish",
 		dto.PublishPlanRequest{Note: "Try again"})
 
-	// Should fail with 422 (Unprocessable Entity) or similar error
-	if resp.StatusCode < 400 {
-		t.Fatalf("expected error status (4xx), got %d", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusUnprocessableEntity {
-		t.Logf("ok: got expected 422 status")
-	} else {
-		t.Logf("note: expected 422, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 }
 
