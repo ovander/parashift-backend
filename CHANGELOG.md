@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.3] - 2026-12-28
+
+Fix release. **Upgrading from v4.0.2:** no migration; no env change. Deploy it before the web app
+release that offers "Publish Week" on a published week.
+
 ### Fixed
 
 - Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
