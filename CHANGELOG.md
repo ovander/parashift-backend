@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 - Docs: `CLAUDE.md` describes a change from start to merge, how Graphify and the plugins are used, and
   the scheduling pitfalls.
 
+### Fixed
+
+- A/B weeks no longer swap after a 53-week year: ISO weeks 53 (2026) and 1 (2027) were both "A" (or
+  both "B"), which inverted every schedule from 2027-01-04. 2026 weeks are unchanged. **After the
+  deploy:** regenerate shifts already generated from 2027-01-04 on (custom range).
+
 ## [4.0.2] - 2026-12-25
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
