@@ -60,7 +60,8 @@ constraints where the decision is made:
 
 - **Scheduling:** shifts, assignments, week generation from templates (A/B rotation), publication,
   plan lifecycle (publish, override after publication, history, rollback), store exceptions
-  (exceptional openings and closures) and French public holidays.
+  (exceptional openings and closures) and French public holidays. Once a day the server fills any
+  of the next 12 weeks that has no shift, as drafts for a manager to publish.
 - **Rule engine:** role, no overlap, maximum weekly hours, minimum rest; severity `BLOCKING`,
   `WARNING` or `INFO`; configurable per store.
 - **Coverage:** requirements per time slot, coverage status and gaps.

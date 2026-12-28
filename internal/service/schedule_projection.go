@@ -120,7 +120,12 @@ func (p *projectionEngine) projectWith(ctx context.Context, tenantID uuid.UUID, 
 	var storeAnchor *time.Time
 	if p.storeRepo != nil {
 		store, storeErr := p.storeRepo.GetByID(ctx, tenantID)
-		if storeErr == nil && store != nil && store.ABWeekAnchor != nil {
+		if storeErr != nil {
+			// Guessing the anchor would swap the A and B weeks.
+			logger.WithError(storeErr).Error("failed to get store")
+			return 0, apierror.Internal("failed to get store").WithKey("errors.unknown")
+		}
+		if store != nil && store.ABWeekAnchor != nil {
 			storeAnchor = store.ABWeekAnchor
 		}
 	}
@@ -137,12 +142,12 @@ func (p *projectionEngine) projectWith(ctx context.Context, tenantID uuid.UUID, 
 	if p.exceptionRepo != nil {
 		excs, excErr := p.exceptionRepo.ListByDateRange(ctx, tenantID, dateFrom, dateTo)
 		if excErr != nil {
-			logger.WithError(excErr).Warn("failed to load store exceptions — proceeding without skip")
-		} else {
-			for _, ex := range excs {
-				if ex.Type == model.ExceptionForcedClosed {
-					forcedClosed[ex.Date.Format("2006-01-02")] = true
-				}
+			logger.WithError(excErr).Error("failed to load store exceptions")
+			return 0, apierror.Internal("failed to load store exceptions").WithKey("errors.unknown")
+		}
+		for _, ex := range excs {
+			if ex.Type == model.ExceptionForcedClosed {
+				forcedClosed[ex.Date.Format("2006-01-02")] = true
 			}
 		}
 	}
