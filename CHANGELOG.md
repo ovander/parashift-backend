@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A week that is already published can be published again. Regenerating it left its new shifts in
+  draft, and `POST /plans/{planId}/publish` refused any plan that was not a draft.
+
 ## [4.0.2] - 2026-12-28
 
 Fix release. **Upgrading from v4.0.1:** migration 000037 (three indexes, built in the deploy's
