@@ -35,9 +35,10 @@ func weekNumber(t time.Time) int {
 
 // WeekType returns "A" or "B" for the calendar week that contains date.
 //
-// The Mon–Sun week containing startDate is "A" and weeks alternate strictly from
-// there. ISO week-number parity is not used for date: a 53-week year (2026) is
-// followed by week 1, two odd weeks in a row.
+// Weeks alternate strictly. The Mon–Sun week containing startDate is "A", except
+// for start dates before 2021-01-04: their A weeks follow the ISO parity 2026 was
+// scheduled with, so their own start week can come out "B". ISO parity is not used
+// for date: week 53 (2026) and week 1 (2027) are both odd.
 func WeekType(date time.Time, startDate time.Time) string {
 	startWeek := weekNumber(startDate)
 	// Start dates before 2021 keep the ISO parity their 2026 schedules were built

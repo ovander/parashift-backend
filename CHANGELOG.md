@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: `CLAUDE.md` describes a change from start to merge, how Graphify and the plugins are used, and
+  the scheduling pitfalls.
+
 ### Fixed
 
 - A/B weeks no longer swap after a 53-week year: ISO weeks 53 (2026) and 1 (2027) were both "A" (or
