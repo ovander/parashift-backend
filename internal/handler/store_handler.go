@@ -28,7 +28,7 @@ func NewStoreHandler(svc *service.StoreService) *StoreHandler {
 
 // toStoreResponse maps *model.Store → dto.StoreResponse.
 func toStoreResponse(s *model.Store) dto.StoreResponse {
-	var hours []dto.OpeningHourSlot
+	hours := []dto.OpeningHourSlot{}
 	if len(s.OpeningHours) > 0 {
 		_ = json.Unmarshal(s.OpeningHours, &hours)
 	}
@@ -180,4 +180,3 @@ func (h *StoreHandler) UpdateMyStore(w http.ResponseWriter, r *http.Request) {
 
 	pkg.WriteJSON(w, http.StatusOK, toStoreResponse(store))
 }
-

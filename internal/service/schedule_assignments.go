@@ -10,7 +10,6 @@ import (
 	"github.com/ovander/parashift/internal/dto"
 	"github.com/ovander/parashift/internal/event"
 	"github.com/ovander/parashift/internal/model"
-	"github.com/ovander/parashift/internal/pkg/timeutil"
 	"github.com/ovander/parashift/internal/repo"
 	"github.com/sirupsen/logrus"
 )
@@ -23,7 +22,6 @@ type assignmentService struct {
 	assignRepo repo.ShiftAssignmentRepository
 	empRepo    repo.EmployeeRepository
 	leaveRepo  repo.LeaveRequestRepository
-	storeRepo  repo.StoreRepository
 	ruleEngine *RuleEngine
 	holidaySvc *PublicHolidayService
 	emitter    *event.Emitter
@@ -192,13 +190,7 @@ func (a *assignmentService) Delete(ctx context.Context, tenantID, assignmentID u
 func (a *assignmentService) ResetWeek(ctx context.Context, tenantID uuid.UUID, weekStart time.Time) (int64, error) {
 	logger := ctxutil.GetLogger(ctx)
 
-	// Reset the civil week in the store's timezone (ARC-4): midnight-local, not a
-	// UTC 24h-truncation that can land on the wrong day near midnight or across DST.
-	loc := timeutil.Location("")
-	if store, err := a.storeRepo.GetByID(ctx, tenantID); err == nil && store != nil {
-		loc = timeutil.Location(store.Timezone)
-	}
-	from := timeutil.StartOfDay(weekStart, loc)
+	from := weekStart // a calendar date (UTC midnight), like the DATE column it filters
 	to := from.AddDate(0, 0, 6)
 
 	deleted, err := a.assignRepo.DeleteByDateRange(ctx, tenantID, from, to)

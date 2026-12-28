@@ -1,12 +1,16 @@
-// Package apispec embeds and exposes the hand-maintained OpenAPI contract so it
-// can be validated in CI (apispec_test.go) and, if ever needed, served to
-// consumers. The spec lives in openapi.yaml beside this file (API-1).
+// Package apispec embeds the hand-maintained OpenAPI contract, openapi.yaml.
+// Tests keep it true: it is valid OpenAPI (here), lists every route
+// (internal/router), its schemas equal the Go types (internal/handler), and the
+// responses of the end-to-end suite match it (internal/e2e).
 package apispec
 
-import _ "embed"
+import (
+	"bytes"
+	_ "embed"
+)
 
 //go:embed openapi.yaml
 var openAPIYAML []byte
 
-// Spec returns the raw OpenAPI 3 document (YAML).
-func Spec() []byte { return openAPIYAML }
+// Spec returns a copy of the OpenAPI 3 document (YAML).
+func Spec() []byte { return bytes.Clone(openAPIYAML) }

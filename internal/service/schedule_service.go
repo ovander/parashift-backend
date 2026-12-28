@@ -19,6 +19,14 @@ import (
 // *repo.RepoBundle.WithTx satisfies this; tests can supply a fake.
 type TxRunner func(ctx context.Context, fn func(tx *repo.RepoBundle) error) error
 
+// runInTx runs fn in one transaction, or on base when no runner is set (tests).
+func runInTx(ctx context.Context, run TxRunner, base *repo.RepoBundle, fn func(tx *repo.RepoBundle) error) error {
+	if run == nil {
+		return fn(base)
+	}
+	return run(ctx, fn)
+}
+
 // ScheduleService is the core scheduling domain service.
 type ScheduleService struct {
 	shiftRepo     repo.ShiftInstanceRepository
@@ -138,7 +146,7 @@ func (s *ScheduleService) GetWeekTemplates(ctx context.Context, tenantID, employ
 		return dto.WeekTemplateResponse{}, apierror.Internal("failed to get week templates").WithKey("errors.unknown")
 	}
 
-	var entries []dto.WeekTemplateEntry
+	entries := []dto.WeekTemplateEntry{}
 	for _, t := range templates {
 		entries = append(entries, dto.WeekTemplateEntry{
 			WeekType:  t.WeekType,
@@ -278,7 +286,6 @@ func (s *ScheduleService) newAssignmentService() *assignmentService {
 		assignRepo: s.assignRepo,
 		empRepo:    s.empRepo,
 		leaveRepo:  s.leaveRepo,
-		storeRepo:  s.storeRepo,
 		ruleEngine: s.ruleEngine,
 		holidaySvc: s.holidaySvc,
 		emitter:    s.emitter,

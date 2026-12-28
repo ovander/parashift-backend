@@ -254,8 +254,9 @@ requires (`schedule:manage`, `employees:manage`, `store:manage`, `leave:manage`,
 `platform:admin`, …).
 
 A machine-readable **OpenAPI 3 contract** for consumers lives at
-[`internal/apispec/openapi.yaml`](internal/apispec/openapi.yaml); it is hand-maintained and
-validated in CI (`internal/apispec` fails the build if it becomes invalid).
+[`internal/apispec/openapi.yaml`](internal/apispec/openapi.yaml); it is maintained by
+hand and covers every route. Tests fail when it differs from the router, the Go types or the
+responses of the end-to-end suite, so a change to the API changes it in the same PR.
 
 ### Query conventions
 
@@ -267,8 +268,9 @@ One convention across all list and query endpoints (API-2):
 - **Windows**: bounded integer query params are clamped server-side — `weeks` (model metrics)
   to 104, `days` (expiring qualifications) to 365 — so a request can never ask for an unbounded
   scan.
-- **Filters**: passed as explicit query params (e.g. `?status=`, `?scheme=`, `?zone=`); unknown
-  params are ignored. The tenant is always taken from the session, never from a query param.
+- **Filters**: passed as explicit query params (e.g. `?status=`, `?zone=`); unknown params are
+  ignored. The store comes from the session. Only the `/admin` lists, which span stores, filter by
+  `?store_id=` or `?tenant_id=`.
 
 ---
 

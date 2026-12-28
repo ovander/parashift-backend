@@ -20,7 +20,7 @@ func newSwapService(
 	assignRepo *testutil.MockShiftAssignmentRepo,
 	empRepo *testutil.MockEmployeeRepo,
 ) *service.SwapService {
-	return service.NewSwapService(swapRepo, shiftRepo, assignRepo, empRepo, nil, newTestEmitter(), newTestLogger())
+	return service.NewSwapService(swapRepo, shiftRepo, assignRepo, empRepo, newTestEmitter(), newTestLogger())
 }
 
 // ─── CreateSwapRequest ────────────────────────────────────────────────────────

@@ -180,7 +180,7 @@ func (h *AvailabilityHandler) ListAvailability(w http.ResponseWriter, r *http.Re
 // toAvailabilityResponse converts a model.Availability to dto.AvailabilityResponse.
 func toAvailabilityResponse(a *model.Availability) dto.AvailabilityResponse {
 	// Deserialize TimeRanges from JSON
-	var timeRanges []dto.TimeSlot
+	timeRanges := []dto.TimeSlot{}
 	_ = json.Unmarshal(a.TimeRanges, &timeRanges)
 
 	return dto.AvailabilityResponse{

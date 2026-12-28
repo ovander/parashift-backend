@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -45,6 +46,17 @@ func toEmployeeResponse(e *model.Employee) dto.EmployeeResponse {
 	}
 }
 
+// toColleagueResponse is toEmployeeResponse for routes every employee may read:
+// only managers and admins get the account id and the claim token, which lets its
+// holder take over the record.
+func toColleagueResponse(ctx context.Context, e *model.Employee) dto.EmployeeResponse {
+	resp := toEmployeeResponse(e)
+	if !isManagerRole(ctxutil.GetUserRole(ctx)) {
+		resp.AuthID, resp.ClaimToken = "", nil
+	}
+	return resp
+}
+
 // List returns all employees in a store with pagination.
 func (h *EmployeeHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -72,7 +84,7 @@ func (h *EmployeeHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	responses := make([]dto.EmployeeResponse, len(employees))
 	for i, emp := range employees {
-		responses[i] = toEmployeeResponse(emp)
+		responses[i] = toColleagueResponse(ctx, emp)
 	}
 
 	pkg.WriteJSON(w, http.StatusOK, pagination.NewPagedResponse(responses, params, total))
@@ -107,7 +119,7 @@ func (h *EmployeeHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkg.WriteJSON(w, http.StatusOK, toEmployeeResponse(employee))
+	pkg.WriteJSON(w, http.StatusOK, toColleagueResponse(ctx, employee))
 }
 
 // Create creates a new employee in a store.

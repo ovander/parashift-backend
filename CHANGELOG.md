@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- `GET /stores/{storeId}/employees` and `/employees/{employeeId}` no longer show employees their
+  colleagues' unclaimed invite token and account id; managers and admins still see them.
+
+### Fixed
+
+- "Reset week" deletes Monday to Sunday for every store. The timezone change of ARC-4 moved the
+  window one day back for stores west of UTC. Publishing shift templates now stops with an error
+  when the store cannot be read, instead of guessing its timezone and A/B weeks.
+- Revoking a user's sessions now signs them out everywhere. Since the BFF, a revoked session came
+  back at its next token refresh. Signing in again within the same second as the revocation works.
+- Approving a leave, or accepting a swap, now succeeds or fails as a whole. An approved leave could
+  leave the employee on a shift, and a swap that a rule blocked, or that failed, stayed "accepted".
+  When someone else changed an assignment meanwhile, the answer is 409 and nothing is saved.
+- A swap that was already accepted, rejected or cancelled can no longer be reviewed again (409).
+- The OpenAPI contract described 20 of the 118 operations and a wrong error format. It now covers
+  all of them, and tests keep it equal to the router, the Go types and real responses (#26).
+- Empty lists are `[]`, never `null` (the caller's schedule, coverage, week templates, opening
+  hours, availability, AI suggestions), and the audit log sends `before` and `after` as JSON
+  instead of base64.
+
 ## [4.0.3] - 2026-12-28
 
 Fix release. **Upgrading from v4.0.2:** no migration; no env change. Deploy it before the web app
