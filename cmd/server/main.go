@@ -91,6 +91,7 @@ func main() {
 	if res.StopBFF != nil {
 		res.StopBFF()
 	}
+	res.StopAutoDrafts()
 	res.Services.Emitter.Close()
 	res.Limiter.Stop()
 	// Flush any pending trace spans to the collector (no-op when tracing is off).

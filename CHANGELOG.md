@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The schedule no longer runs out. When the server starts and every 24 hours, each of the next 12
+  weeks that has no shift is filled from the A/B templates, as drafts for a manager to publish. A
+  week with any shift, manual ones included, is never touched.
+
+### Fixed
+
+- Generating a schedule stops with an error when the store or its closed days cannot be read, instead
+  of guessing the A/B weeks or planning shifts on a closed day.
+
 ## [4.0.4] - 2026-12-28
 
 Security and fix release. **Upgrading from v4.0.3:** no migration; no env change; no web app

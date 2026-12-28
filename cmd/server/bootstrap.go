@@ -43,6 +43,7 @@ type AppResources struct {
 	Limiter        *httpware.RateLimiter
 	TracerShutdown func(context.Context) error
 	StopBFF        func() // stops the BFF session sweeper
+	StopAutoDrafts func() // stops the daily generation of the coming weeks
 }
 
 // initSentry configures the Sentry SDK when SENTRY_DSN is set.
@@ -193,7 +194,9 @@ func bootstrap(cfg *config.Config, logger *logrus.Logger, build handler.BuildInf
 		IdleTimeout:  60 * time.Second,
 	}
 
-	return &AppResources{DB: db, Services: services, Server: srv, Limiter: limiter, TracerShutdown: tracerShutdown, StopBFF: stopBFF}, nil
+	stopAutoDrafts := startAutoDrafts(services.Schedule.GenerateUpcoming, logger.WithField("component", "auto_drafts"))
+
+	return &AppResources{DB: db, Services: services, Server: srv, Limiter: limiter, TracerShutdown: tracerShutdown, StopBFF: stopBFF, StopAutoDrafts: stopAutoDrafts}, nil
 }
 
 // bffSweepInterval is how often expired BFF sessions and pending sign-ins are
