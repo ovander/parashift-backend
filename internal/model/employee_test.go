@@ -105,10 +105,10 @@ func TestWeekType_StartDateSameWeek(t *testing.T) {
 		name  string
 		start time.Time
 	}{
-		{"Monday start",    date(2026, 1, 12)}, // ISO week 3
+		{"Monday start", date(2026, 1, 12)},    // ISO week 3
 		{"Wednesday start", date(2026, 1, 14)}, // ISO week 3
-		{"Friday start",    date(2026, 1, 16)}, // ISO week 3
-		{"Sunday start",    date(2026, 1, 18)}, // ISO week 3
+		{"Friday start", date(2026, 1, 16)},    // ISO week 3
+		{"Sunday start", date(2026, 1, 18)},    // ISO week 3
 	}
 	// Any date in ISO week 3 (Jan 12–18) paired with a startDate also in week 3
 	// must return A.
@@ -122,19 +122,35 @@ func TestWeekType_StartDateSameWeek(t *testing.T) {
 	}
 }
 
-// TestWeekType_YearBoundary verifies week 53/1 year-boundary behaviour.
-// Dec 28, 2026 is ISO week 53 (odd).  Jan 4, 2027 is ISO week 1 (odd).
-// Both should return the same type when start_date is in an odd week.
+// TestWeekType_YearBoundary verifies that weeks keep alternating across a
+// 53-week year: ISO weeks 53 (2026) and 1 (2027) are both odd.
 func TestWeekType_YearBoundary(t *testing.T) {
-	start := date(2026, 12, 28) // ISO week 53 (odd) → A=odd, B=even
+	start := date(2026, 1, 12) // ISO week 3 = A
 
-	// Week 53 of 2026 (Dec 28 – Jan 3 2027) → odd → A
+	assert.Equal(t, "B", WeekType(date(2026, 12, 21), start), "Dec 21 2026 — ISO week 52 = B")
 	assert.Equal(t, "A", WeekType(date(2026, 12, 28), start), "Dec 28 2026 — ISO week 53 = A")
-	assert.Equal(t, "A", WeekType(date(2027, 1, 3), start),   "Jan 3 2027  — ISO week 53 = A")
+	assert.Equal(t, "A", WeekType(date(2027, 1, 3), start), "Jan 3 2027 — ISO week 53 = A")
+	assert.Equal(t, "B", WeekType(date(2027, 1, 4), start), "Jan 4 2027 — ISO week 1 = B")
+	assert.Equal(t, "B", WeekType(date(2027, 1, 10), start), "Jan 10 2027 — ISO week 1 = B")
+	assert.Equal(t, "A", WeekType(date(2027, 1, 11), start), "Jan 11 2027 — ISO week 2 = A")
+}
 
-	// Week 1 of 2027 (Jan 4–10) → odd → A
-	assert.Equal(t, "A", WeekType(date(2027, 1, 4), start), "Jan 4 2027 — ISO week 1 = A")
-
-	// Week 2 of 2027 (Jan 11–17) → even → B
-	assert.Equal(t, "B", WeekType(date(2027, 1, 11), start), "Jan 11 2027 — ISO week 2 = B")
+// TestWeekType_AlternatesAndKeeps2026 checks, for start dates in every week since 2005,
+// that 2026 keeps the ISO-parity schedule already in use and that later weeks
+// strictly alternate.
+func TestWeekType_AlternatesAndKeeps2026(t *testing.T) {
+	for start := date(2005, 1, 3); start.Before(date(2034, 1, 1)); start = start.AddDate(0, 0, 6) {
+		if !start.Before(date(2021, 1, 4)) && WeekType(start, start) != "A" {
+			t.Fatalf("start %s: its own week is not A", start.Format(time.DateOnly))
+		}
+		for d := date(2025, 12, 29); d.Before(date(2034, 1, 1)); d = d.AddDate(0, 0, 7) {
+			got := WeekType(d, start)
+			if d.Before(date(2027, 1, 4)) && start.Before(date(2027, 1, 4)) && (got == "A") != (isoWeek(d)%2 == isoWeek(start)%2) {
+				t.Fatalf("start %s: 2026 week %s changed to %s", start.Format(time.DateOnly), d.Format(time.DateOnly), got)
+			}
+			if got == WeekType(d.AddDate(0, 0, 7), start) {
+				t.Fatalf("start %s: week after %s repeats %s", start.Format(time.DateOnly), d.Format(time.DateOnly), got)
+			}
+		}
+	}
 }
