@@ -3,9 +3,12 @@ package e2e_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/ovander/parashift/internal/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,35 +27,59 @@ func rawGet(t *testing.T, url string, headers map[string]string) *http.Response 
 	return resp
 }
 
-// backendkit v1.8.0 RequireTenant: a tenant-scoped route must never run without a
-// tenant in context. A platform admin bypasses TenantMiddleware (no tenant is
-// resolved), so hitting a tenant-scoped CRUD route as an admin without a tenant
-// header is rejected with 401 rather than running against the nil tenant.
-func TestE2E_RequireTenant_BlocksTenantlessRequest(t *testing.T) {
+// RequireTenant fails closed: a store route never runs without a tenant in
+// context. A platform admin has none (TenantMiddleware skips them); their
+// cross-tenant surface is /admin.
+func TestE2E_RequireTenant_BlocksTenantlessStoreRoute(t *testing.T) {
 	ts := newTestServer(t, emptyMocks())
+	admin := map[string]string{hSub: "admin-sub", hRole: "admin"}
 
-	resp := rawGet(t, ts.URL+"/api/v1/options", map[string]string{
-		hSub:  "admin-sub",
-		hRole: "admin", // admin → TenantMiddleware bypasses, leaving no tenant in ctx
-		// deliberately NO X-Test-TenantID
-	})
+	for _, path := range []string{
+		"/stores/me",
+		"/me/schedule?from=2026-01-05&to=2026-01-11",
+		"/stores/" + uuid.NewString() + "/employees",
+		"/manager/employees",
+	} {
+		resp := rawGet(t, ts.URL+"/api/v1"+path, admin)
+		drain(resp)
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, path)
+	}
+
+	// The same guard lets a request with a tenant through.
+	storeID := uuid.NewString()
+	resp := rawGet(t, ts.URL+"/api/v1/stores/"+storeID+"/employees",
+		map[string]string{hTenantID: storeID, hSub: "admin-sub", hRole: "admin"})
 	drain(resp)
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode,
-		"tenant-scoped route must reject a request with no tenant in context")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
-// With a tenant present in context the same route is reachable (RequireTenant is a
-// pass-through), proving the guard is not over-blocking legitimate traffic.
-func TestE2E_RequireTenant_AllowsTenantScopedRequest(t *testing.T) {
-	ts := newTestServer(t, emptyMocks())
+// Regression (v2.4.0 to v4.0.1): RequireTenant also covered the routes that
+// need no store, so a platform admin got 401 from GET /me and the web app sent
+// them back to sign-in with "no account".
+func TestE2E_PlatformAdmin_ReachesRoutesThatNeedNoStore(t *testing.T) {
+	mocks := emptyMocks()
+	mocks.publicHoliday.ListByYearFn = func(_ context.Context, year int, zone string) ([]*model.PublicHoliday, error) {
+		return []*model.PublicHoliday{{Date: time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC), Zone: zone, Name: "1er janvier"}}, nil
+	}
+	ts := newTestServer(t, mocks)
 
-	resp := rawGet(t, ts.URL+"/api/v1/options", map[string]string{
-		hTenantID: uuid.New().String(),
-		hUserID:   uuid.New().String(),
-		hSub:      "admin-sub",
-		hRole:     "admin", // admin keeps the header-injected tenant (no DB lookup)
-	})
-	drain(resp)
-	assert.Equal(t, http.StatusOK, resp.StatusCode,
-		"a request carrying a tenant must pass the RequireTenant guard")
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/me", "", http.StatusOK},
+		{http.MethodGet, "/options", "", http.StatusOK},
+		{http.MethodGet, "/public-holidays?year=2026", "", http.StatusOK},
+		{http.MethodPatch, "/me/locale", `{"locale":"en"}`, http.StatusOK},
+		{http.MethodPost, "/me/sessions/revoke", "", http.StatusNoContent},
+	} {
+		req, err := http.NewRequestWithContext(context.Background(), c.method, ts.URL+"/api/v1"+c.path, strings.NewReader(c.body))
+		require.NoError(t, err)
+		req.Header.Set(hSub, "admin-sub")
+		req.Header.Set(hRole, "admin")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		drain(resp)
+		assert.Equal(t, c.want, resp.StatusCode, c.method+" "+c.path)
+	}
 }

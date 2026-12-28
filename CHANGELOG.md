@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Platform admins can sign in to the web app again. Since v2.4.0, `GET /me`, `GET /options`,
+  `GET /public-holidays`, `PATCH /me/locale` and `POST /me/sessions/revoke` answered 401 to a user
+  with no store, which is every platform admin.
 - A week that is already published can be published again. Regenerating it left its new shifts in
   draft, and `POST /plans/{planId}/publish` refused any plan that was not a draft.
 
